@@ -1676,7 +1676,10 @@ describe("instrumentMcpAnalytics (SDK integration)", () => {
                   version: "1",
                 },
                 "io.modelcontextprotocol/clientCapabilities": {
-                  extensions: { "io.modelcontextprotocol/ui": {} },
+                  extensions: {
+                    "io.modelcontextprotocol/ui": {},
+                    "io.modelcontextprotocol/events": {},
+                  },
                 },
               },
             },
@@ -1700,6 +1703,7 @@ describe("instrumentMcpAnalytics (SDK integration)", () => {
       expect(event?.properties).toMatchObject({
         $groups: { organization: ORG },
         [MCP_CLIENT_SUPPORTS_APPS_PROPERTY]: true,
+        [MCP_CLIENT_SUPPORTS_EVENTS_PROPERTY]: true,
         [PostHogMCPAnalyticsProperty.ProtocolVersion]: "2026-07-28",
       });
       expect(event?.properties).not.toHaveProperty(

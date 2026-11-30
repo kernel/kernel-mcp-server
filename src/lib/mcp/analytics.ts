@@ -142,19 +142,10 @@ export const MCP_CLIENT_SUPPORTS_EVENTS_PROPERTY =
 
 type McpClientElicitationMode = "none" | "form" | "url" | "form_and_url";
 
-type McpClientCapabilityAnalytics = {
-  [MCP_CLIENT_SUPPORTS_SAMPLING_PROPERTY]: boolean;
-  [MCP_CLIENT_SUPPORTS_SAMPLING_TOOLS_PROPERTY]: boolean;
-  [MCP_CLIENT_ELICITATION_MODE_PROPERTY]: McpClientElicitationMode;
-  [MCP_CLIENT_SUPPORTS_APPS_PROPERTY]: boolean;
-  [MCP_CLIENT_SUPPORTS_TASKS_PROPERTY]: boolean;
-  [MCP_CLIENT_SUPPORTS_OAUTH_CLIENT_CREDENTIALS_PROPERTY]: boolean;
-  [MCP_CLIENT_SUPPORTS_ENTERPRISE_AUTH_PROPERTY]: boolean;
-  [MCP_CLIENT_SUPPORTS_EVENTS_PROPERTY]: boolean;
-};
-
 // Official extensions listed at https://modelcontextprotocol.io/extensions.
 // Keep this explicit: arbitrary extension identifiers and settings must not enter analytics.
+// The analytics type, the defaults, and SENT_PROPERTIES all derive from this map, so a
+// new extension needs only a new entry here.
 const CLIENT_EXTENSION_PROPERTIES = {
   [MCP_APPS_EXTENSION]: MCP_CLIENT_SUPPORTS_APPS_PROPERTY,
   [MCP_TASKS_EXTENSION]: MCP_CLIENT_SUPPORTS_TASKS_PROPERTY,
@@ -164,6 +155,15 @@ const CLIENT_EXTENSION_PROPERTIES = {
     MCP_CLIENT_SUPPORTS_ENTERPRISE_AUTH_PROPERTY,
   [MCP_EVENTS_EXTENSION]: MCP_CLIENT_SUPPORTS_EVENTS_PROPERTY,
 } as const;
+
+type ClientExtensionProperty =
+  (typeof CLIENT_EXTENSION_PROPERTIES)[keyof typeof CLIENT_EXTENSION_PROPERTIES];
+
+type McpClientCapabilityAnalytics = {
+  [MCP_CLIENT_SUPPORTS_SAMPLING_PROPERTY]: boolean;
+  [MCP_CLIENT_SUPPORTS_SAMPLING_TOOLS_PROPERTY]: boolean;
+  [MCP_CLIENT_ELICITATION_MODE_PROPERTY]: McpClientElicitationMode;
+} & Record<ClientExtensionProperty, boolean>;
 
 // Every property this integration sends. An allow-list rather than a deny-list so a
 // property the pinned SDK doesn't emit today — a renamed payload field, a new one —
@@ -186,11 +186,7 @@ const SENT_PROPERTIES = new Set<string>([
   MCP_CLIENT_SUPPORTS_SAMPLING_PROPERTY,
   MCP_CLIENT_SUPPORTS_SAMPLING_TOOLS_PROPERTY,
   MCP_CLIENT_ELICITATION_MODE_PROPERTY,
-  MCP_CLIENT_SUPPORTS_APPS_PROPERTY,
-  MCP_CLIENT_SUPPORTS_TASKS_PROPERTY,
-  MCP_CLIENT_SUPPORTS_OAUTH_CLIENT_CREDENTIALS_PROPERTY,
-  MCP_CLIENT_SUPPORTS_ENTERPRISE_AUTH_PROPERTY,
-  MCP_CLIENT_SUPPORTS_EVENTS_PROPERTY,
+  ...Object.values(CLIENT_EXTENSION_PROPERTIES),
   PostHogMCPAnalyticsProperty.ClientName,
   PostHogMCPAnalyticsProperty.ClientVersion,
   PostHogMCPAnalyticsProperty.DurationMs,
@@ -318,27 +314,24 @@ function clientCapabilityAnalytics(
     elicitationMode = "url";
   }
 
-  const properties: McpClientCapabilityAnalytics = {
+  const extensions = Object.fromEntries(
+    Object.entries(CLIENT_EXTENSION_PROPERTIES).map(([extension, property]) => [
+      property,
+      clientDeclaresExtension(capabilities, extension),
+    ]),
+  ) as Record<ClientExtensionProperty, boolean>;
+
+  return {
     [MCP_CLIENT_SUPPORTS_SAMPLING_PROPERTY]: sampling !== null,
     [MCP_CLIENT_SUPPORTS_SAMPLING_TOOLS_PROPERTY]:
       sampling !== null && isRecord(sampling.tools),
     [MCP_CLIENT_ELICITATION_MODE_PROPERTY]: elicitationMode,
-    [MCP_CLIENT_SUPPORTS_APPS_PROPERTY]: false,
-    [MCP_CLIENT_SUPPORTS_TASKS_PROPERTY]: isRecord(capabilities.tasks),
-    [MCP_CLIENT_SUPPORTS_OAUTH_CLIENT_CREDENTIALS_PROPERTY]: false,
-    [MCP_CLIENT_SUPPORTS_ENTERPRISE_AUTH_PROPERTY]: false,
-    [MCP_CLIENT_SUPPORTS_EVENTS_PROPERTY]: false,
+    ...extensions,
+    // Clients on protocol versions before the Tasks extension declare it as a core capability.
+    [MCP_CLIENT_SUPPORTS_TASKS_PROPERTY]:
+      extensions[MCP_CLIENT_SUPPORTS_TASKS_PROPERTY] ||
+      isRecord(capabilities.tasks),
   };
-
-  for (const [extension, property] of Object.entries(
-    CLIENT_EXTENSION_PROPERTIES,
-  )) {
-    if (clientDeclaresExtension(capabilities, extension)) {
-      properties[property] = true;
-    }
-  }
-
-  return properties;
 }
 
 function hasNonEmptyParam(
