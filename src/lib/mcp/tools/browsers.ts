@@ -626,7 +626,7 @@ export function registerBrowserCapabilities(
             })
             .strict()
             .describe(
-              "(create) closed beta overrides for browser attributes presented to websites. supports os=linux or os=macos and requires captcha_solver.enabled=true with omitted memory so the default is used; headless and gpu may be omitted (they default to false) but cannot be set to true. contact KERNEL to enable this capability for the organization; omit it to preserve default browser behavior.",
+              "(create, linux hosts only) closed beta overrides for browser attributes presented to websites. supports os=linux or os=macos and requires captcha_solver.enabled=true with omitted memory so the default is used; headless and gpu may be omitted (they default to false) but cannot be set to true. contact KERNEL to enable this capability for the organization; omit it to preserve default browser behavior.",
             )
             .optional(),
           platform: z
@@ -637,7 +637,7 @@ export function registerBrowserCapabilities(
             })
             .strict()
             .describe(
-              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what sites see. macos is unavailable (platform_unavailable), headful, and us-east-only; headless=true, memory, gpu, video_memory, profile_id/profile_name, location, reported browser settings, or another region returns unsupported_configuration with unsupported_fields.",
+              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what sites see. macos has limited availability (platform_unavailable if no capacity). for macos, omit headless or set false; omit region or set us-east. omit gpu, video_memory, memory, profile_id/profile_name, location, and the reported os override. incompatible settings return unsupported_configuration with unsupported_fields.",
             )
             .optional(),
           headless: z
