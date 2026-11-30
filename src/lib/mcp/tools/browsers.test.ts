@@ -1513,6 +1513,12 @@ describe("manage_browsers host platform", () => {
       expect(creates).toEqual([{ platform: { os: "macos" } }]);
       expect(created.browser.platform).toEqual({ os: "macos" });
 
+      await client.callTool({
+        name: "manage_browsers",
+        arguments: { action: "create" },
+      });
+      expect(creates[1]).toEqual({});
+
       const update = await client.callTool({
         name: "manage_browsers",
         arguments: {
