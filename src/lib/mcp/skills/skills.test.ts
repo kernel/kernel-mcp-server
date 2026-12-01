@@ -174,6 +174,14 @@ describe("skills extension", () => {
       expect(skills.map((skill) => skill.frontmatter.name)).toContain(
         "kernel-mcp",
       );
+
+      const resourceResult = await client.readResource({
+        uri: "skill://kernel-mcp/SKILL.md",
+      });
+      expect(resourceResult).toMatchObject({
+        ttlMs: 60 * 60 * 1000,
+        cacheScope: "public",
+      });
     } finally {
       await client.close();
     }

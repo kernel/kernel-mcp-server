@@ -1,6 +1,7 @@
 import {
   ProtocolError,
   ProtocolErrorCode,
+  type CacheHint,
   type McpServer,
 } from "@modelcontextprotocol/server";
 import { z } from "zod";
@@ -10,7 +11,10 @@ import type { BundledSkill } from "@/lib/mcp/skills/types";
 export const MCP_SKILLS_EXTENSION = "io.modelcontextprotocol/skills";
 
 // Bundled skills only change on deploy, so every caller may share a cached listing.
-const SKILLS_CACHE = { ttlMs: 60 * 60 * 1000, cacheScope: "public" } as const;
+const SKILLS_CACHE: CacheHint = {
+  ttlMs: 60 * 60 * 1000,
+  cacheScope: "public",
+};
 
 function skillFileUri(skill: BundledSkill, path: string) {
   return `skill://${skill.name}/${path}`;
@@ -51,6 +55,7 @@ export function registerSkills(
         uri,
         {
           mimeType: file.mimeType,
+          cacheHint: SKILLS_CACHE,
           ...(isSkillFile && { description: skill.frontmatter.description }),
         },
         async () => ({

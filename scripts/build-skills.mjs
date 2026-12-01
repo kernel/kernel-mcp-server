@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 
 const SKILLS_REPOSITORY = "https://github.com/kernel/skills.git";
-const SKILLS_COMMIT = "4376bb1057e60d1377fb42dbe41de35689b4aa5a";
+const SKILLS_COMMIT = "7c38b28336495b8e32e85c684eac71fbe7862ae1";
 // Skill directories in the repository. Each is served at skill://<dir name>/.
 const SKILL_DIRECTORIES = ["skills/kernel-mcp"];
 
@@ -99,7 +99,10 @@ try {
         "application/octet-stream";
       let text;
       try {
-        text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+        text = new TextDecoder("utf-8", {
+          fatal: true,
+          ignoreBOM: true,
+        }).decode(bytes);
       } catch {
         // Binary content is served as a base64 blob.
       }
