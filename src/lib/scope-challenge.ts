@@ -1,11 +1,11 @@
-import {
-  mcpServerOrigin,
-  OAUTH_RESOURCE_METADATA_PATH,
-} from "@/lib/oauth-discovery";
-
-// What an RFC 6750 insufficient_scope challenge asks for: the scopes to sign
-// in again with, when the challenger names them.
-export type ScopeChallenge = { scope?: string; description?: string };
+// What a Kernel API insufficient_scope challenge asks for: the scopes to sign
+// in again with (the actions the token holds and the missing ones), why, and
+// the missing actions the error body names.
+export type ScopeChallenge = {
+  scope?: string;
+  description?: string;
+  missing?: string[];
+};
 
 const AUTH_PARAM = /([A-Za-z0-9_-]+)\s*=\s*(?:"((?:[^"\\]|\\.)*)"|([^\s,"]+))/g;
 
@@ -21,45 +21,69 @@ function bearerParams(header: string): Map<string, string> | null {
   return params;
 }
 
-// The insufficient_scope challenge on a Kernel API response. The API sends
-// one only when signing in again could grant what was denied; any other 403
-// carries none, and gets none from this server either.
-export function apiScopeChallenge(
-  headers: Headers | null | undefined,
-): ScopeChallenge | null {
-  const header = headers?.get("www-authenticate");
-  if (!header) return null;
-  const params = bearerParams(header);
+// The insufficient_scope challenge of an error a Kernel API call threw, if
+// any. The API sends one only when signing in again could grant what was
+// denied; any other 403 carries none, and gets none from this server either.
+export function scopeChallengeOf(error: unknown): ScopeChallenge | null {
+  if (!error || typeof error !== "object") return null;
+  const {
+    status,
+    headers,
+    error: body,
+  } = error as {
+    status?: unknown;
+    headers?: unknown;
+    error?: { missing_scopes?: unknown };
+  };
+  if (status !== 403 || !(headers instanceof Headers)) return null;
+  const header = headers.get("www-authenticate");
+  const params = header ? bearerParams(header) : null;
   if (params?.get("error") !== "insufficient_scope") return null;
+  const missing = body?.missing_scopes;
   return {
     scope: params.get("scope") || undefined,
     description: params.get("error_description") || undefined,
+    missing: Array.isArray(missing)
+      ? missing.filter((scope) => typeof scope === "string")
+      : undefined,
   };
-}
-
-// The scope challenge from an error a Kernel API call threw, if any.
-export function scopeChallengeOf(error: unknown): ScopeChallenge | null {
-  if (!error || typeof error !== "object") return null;
-  const { status, headers } = error as { status?: unknown; headers?: unknown };
-  if (status !== 403 || !(headers instanceof Headers)) return null;
-  return apiScopeChallenge(headers);
 }
 
 function quoted(value: string): string {
   return `"${value.replace(/["\\]/g, "")}"`;
 }
 
-// The challenge this server sends: the same request for scopes, pointing at
-// this server's protected resource metadata rather than the API's, since the
-// client signs in again for the MCP resource.
-export function mcpScopeChallenge(
-  challenge: ScopeChallenge,
-  resourceMetadataUrl = `${mcpServerOrigin()}${OAUTH_RESOURCE_METADATA_PATH}`,
-): string {
-  const params = ['error="insufficient_scope"'];
-  if (challenge.scope) params.push(`scope=${quoted(challenge.scope)}`);
+// An RFC 6750 Bearer challenge for this server's 401 and 403 responses,
+// pointing the client at this server's protected resource metadata.
+export function bearerChallenge({
+  error,
+  scope,
+  description,
+  resourceMetadataUrl,
+}: {
+  error: string;
+  scope?: string;
+  description?: string;
+  resourceMetadataUrl: string;
+}): string {
+  const params = ['realm="OAuth"', `error=${quoted(error)}`];
+  if (scope) params.push(`scope=${quoted(scope)}`);
   params.push(`resource_metadata=${quoted(resourceMetadataUrl)}`);
-  if (challenge.description)
-    params.push(`error_description=${quoted(challenge.description)}`);
+  if (description) params.push(`error_description=${quoted(description)}`);
   return `Bearer ${params.join(", ")}`;
+}
+
+// The challenge this server sends for an API insufficient_scope challenge:
+// the same scopes, with this server's resource metadata rather than the
+// API's, since the client signs in again for the MCP resource.
+export function mcpScopeChallenge(
+  challenge: Pick<ScopeChallenge, "scope" | "description">,
+  resourceMetadataUrl: string,
+): string {
+  return bearerChallenge({
+    error: "insufficient_scope",
+    scope: challenge.scope,
+    description: challenge.description,
+    resourceMetadataUrl,
+  });
 }

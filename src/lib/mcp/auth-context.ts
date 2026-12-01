@@ -93,12 +93,13 @@ type ResolveAuthContextOptions = {
 };
 
 export type McpConnectionContextFailure =
+  | { status: "rejected"; statusCode: 401 | 404; description?: string }
   | {
       status: "rejected";
-      statusCode: 401 | 403 | 404;
-      description?: string;
-      // Present when signing in again can grant what was refused.
-      challenge?: ScopeChallenge;
+      statusCode: 403;
+      description: string;
+      // Set when signing in again can grant what was refused.
+      challenge: Pick<ScopeChallenge, "scope"> | null;
     }
   | { status: "unavailable"; statusCode?: number }
   | { status: "invalid" };
@@ -112,9 +113,10 @@ type AuthContextResolution =
   | { context: null; failure: McpConnectionContextFailure };
 
 // The Kernel API answers about a credential with 401 (unauthenticated), 403
-// (authenticated but not entitled to this project) or 404 (project missing or
-// inactive). Any other 4xx means we sent a request it could not understand,
-// which is our bug rather than the caller's.
+// (authenticated but not entitled to this project, or lacking a permission
+// signing in again can grant, which carries a challenge) or 404 (project
+// missing or inactive). Any other 4xx means we sent a request it could not
+// understand, which is our bug rather than the caller's.
 function classifyAuthContextError(error: unknown): McpConnectionContextFailure {
   const status =
     error && typeof error === "object" && "status" in error
@@ -127,9 +129,23 @@ function classifyAuthContextError(error: unknown): McpConnectionContextFailure {
     }
     if (status === 403) {
       const challenge = scopeChallengeOf(error);
-      return challenge
-        ? { status: "rejected", statusCode: status, challenge }
-        : { status: "rejected", statusCode: status };
+      if (!challenge) {
+        return {
+          status: "rejected",
+          statusCode: status,
+          description:
+            "This credential is not scoped to the requested Kernel project",
+          challenge: null,
+        };
+      }
+      return {
+        status: "rejected",
+        statusCode: status,
+        description:
+          challenge.description ??
+          "This credential lacks a permission this request needs",
+        challenge: { scope: challenge.scope },
+      };
     }
     if (status === 408 || status === 429 || status >= 500) {
       return { status: "unavailable", statusCode: status };

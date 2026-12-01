@@ -160,6 +160,20 @@ function inputFromParams(params: AuthLoginParams): AuthLoginInput {
   };
 }
 
+// A refusal signing in again can fix keeps the API error, so the tool result
+// carries its challenge (see returnScopeChallenges) instead of retry text.
+function throwIfScopeChallenged(tool: string, mode: string, error: unknown) {
+  if (scopeChallengeOf(error)) {
+    throwToolError(
+      tool,
+      mode,
+      error,
+      undefined,
+      "managed authentication needs a permission this connection lacks.",
+    );
+  }
+}
+
 export function registerAuthLoginApp(server: McpServer) {
   const resourceMeta = managedAuthResourceMeta();
 
@@ -265,15 +279,7 @@ export function registerAuthLoginApp(server: McpServer) {
           },
         };
       } catch (error) {
-        if (scopeChallengeOf(error)) {
-          throwToolError(
-            "open_auth_login",
-            input.mode,
-            error,
-            undefined,
-            "managed authentication needs a permission this connection lacks.",
-          );
-        }
+        throwIfScopeChallenged("open_auth_login", input.mode, error);
         return errorResponse(
           error instanceof AuthLoginStartError
             ? error.safeMessage
@@ -368,15 +374,7 @@ export function registerAuthLoginApp(server: McpServer) {
           },
         };
       } catch (error) {
-        if (scopeChallengeOf(error)) {
-          throwToolError(
-            "begin_auth_login",
-            input.mode,
-            error,
-            undefined,
-            "managed authentication needs a permission this connection lacks.",
-          );
-        }
+        throwIfScopeChallenged("begin_auth_login", input.mode, error);
         return errorResponse(
           error instanceof AuthLoginStartError
             ? error.safeMessage

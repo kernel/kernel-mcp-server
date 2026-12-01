@@ -80,11 +80,12 @@ export type NativeCredential = {
 
 export type NativeOAuthResult =
   | { status: "ok"; credential: NativeCredential }
+  | { status: "rejected"; statusCode: 401; description: string }
   | {
       status: "rejected";
-      statusCode: 401 | 403;
+      statusCode: 403;
       description: string;
-      challenge?: ScopeChallenge;
+      challenge: Pick<ScopeChallenge, "scope"> | null;
     }
   | { status: "unavailable" };
 

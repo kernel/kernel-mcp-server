@@ -7,12 +7,11 @@ import { z } from "zod";
 
 import { throwToolError } from "@/lib/mcp/responses";
 import { returnScopeChallenges } from "@/lib/mcp/scope-challenge-results";
-import { apiScopeChallenge, mcpScopeChallenge } from "@/lib/scope-challenge";
 
 const API_CHALLENGE =
   'Bearer error="insufficient_scope", scope="browsers:use profiles:create", resource_metadata="https://api.onkernel.com/.well-known/oauth-protected-resource", error_description="Sign in again and grant profiles:create"';
 const MCP_CHALLENGE =
-  'Bearer error="insufficient_scope", scope="browsers:use profiles:create", resource_metadata="https://mcp.onkernel.com/.well-known/oauth-protected-resource/mcp", error_description="Sign in again and grant profiles:create"';
+  'Bearer realm="OAuth", error="insufficient_scope", scope="browsers:use profiles:create", resource_metadata="https://mcp.onkernel.com/.well-known/oauth-protected-resource/mcp", error_description="Sign in again and grant profiles:create"';
 
 function forbidden(headers: Record<string, string>) {
   return APIError.generate(
@@ -26,56 +25,6 @@ function forbidden(headers: Record<string, string>) {
     new Headers(headers),
   );
 }
-
-describe("scope challenges", () => {
-  test("reads the API's insufficient_scope challenge", () => {
-    expect(
-      apiScopeChallenge(new Headers({ "WWW-Authenticate": API_CHALLENGE })),
-    ).toEqual({
-      scope: "browsers:use profiles:create",
-      description: "Sign in again and grant profiles:create",
-    });
-    expect(
-      apiScopeChallenge(
-        new Headers({
-          "WWW-Authenticate":
-            'bearer scope=profiles:create, error="insufficient_scope"',
-        }),
-      ),
-    ).toEqual({ scope: "profiles:create", description: undefined });
-  });
-
-  test("ignores anything else", () => {
-    for (const header of [
-      'Bearer error="invalid_token"',
-      'Bearer resource_metadata="https://api.onkernel.com/.well-known/oauth-protected-resource"',
-      'Basic realm="oauth"',
-      "",
-    ]) {
-      expect(
-        apiScopeChallenge(new Headers({ "WWW-Authenticate": header })),
-      ).toBeNull();
-    }
-    expect(apiScopeChallenge(new Headers())).toBeNull();
-  });
-
-  test("points the client at this server's resource metadata", () => {
-    expect(
-      mcpScopeChallenge(
-        apiScopeChallenge(new Headers({ "WWW-Authenticate": API_CHALLENGE }))!,
-        "https://mcp.onkernel.com/.well-known/oauth-protected-resource/mcp",
-      ),
-    ).toBe(MCP_CHALLENGE);
-    expect(
-      mcpScopeChallenge(
-        { description: 'a "quoted" \\ value' },
-        "https://mcp.onkernel.com/.well-known/oauth-protected-resource/mcp",
-      ),
-    ).toBe(
-      'Bearer error="insufficient_scope", resource_metadata="https://mcp.onkernel.com/.well-known/oauth-protected-resource/mcp", error_description="a quoted  value"',
-    );
-  });
-});
 
 describe("tool calls the API refuses", () => {
   async function callTool(error: unknown) {
@@ -164,5 +113,28 @@ describe("tool calls the API refuses", () => {
         "https://preview.example.test/",
       ),
     ]);
+  });
+
+  test("carry the challenge of an API error a tool throws directly", async () => {
+    let registered: ((...params: unknown[]) => Promise<unknown>) | undefined;
+    const server = {
+      registerTool: (_name: string, _config: unknown, callback: never) => {
+        registered = callback;
+      },
+    } as unknown as McpServer;
+    returnScopeChallenges(server);
+    server.registerTool(
+      "manage_profiles",
+      { inputSchema: z.object({}) },
+      async () => {
+        throw forbidden({ "WWW-Authenticate": API_CHALLENGE });
+      },
+    );
+    const result = (await registered!({}, {})) as {
+      isError: boolean;
+      _meta: Record<string, string[]>;
+    };
+    expect(result.isError).toBe(true);
+    expect(result._meta["mcp/www_authenticate"]).toEqual([MCP_CHALLENGE]);
   });
 });

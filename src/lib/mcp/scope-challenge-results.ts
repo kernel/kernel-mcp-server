@@ -1,17 +1,22 @@
-import type { McpServer } from "@modelcontextprotocol/server";
-import { errorResponse } from "@/lib/mcp/responses";
-import { oauthResourceMetadataUrl } from "@/lib/oauth-discovery";
-import { mcpScopeChallenge, scopeChallengeOf } from "@/lib/scope-challenge";
+import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
+import { errorResponse, ToolCallError } from "@/lib/mcp/responses";
+import {
+  mcpServerOrigin,
+  OAUTH_RESOURCE_METADATA_PATH,
+  oauthResourceMetadataUrl,
+} from "@/lib/oauth-discovery";
+import {
+  mcpScopeChallenge,
+  scopeChallengeOf,
+  type ScopeChallenge,
+} from "@/lib/scope-challenge";
 
 const WWW_AUTHENTICATE_META = "mcp/www_authenticate";
 
-// The API names the missing actions in the error body.
-function reconnectNote(cause: unknown): string {
-  const body = (cause as { error?: { missing_scopes?: unknown } }).error;
-  const missing = Array.isArray(body?.missing_scopes)
-    ? body.missing_scopes.filter((scope) => typeof scope === "string")
-    : [];
-  const what = missing.length > 0 ? missing.join(", ") : "this permission";
+function reconnectNote(challenge: ScopeChallenge): string {
+  const what = challenge.missing?.length
+    ? challenge.missing.join(", ")
+    : "this permission";
   return `Signing in again can grant ${what}: ask the user to reconnect the KERNEL MCP server and allow it.`;
 }
 
@@ -38,22 +43,22 @@ export function returnScopeChallenges(server: McpServer) {
         return await callback(...params);
       } catch (error) {
         const challenge =
-          error instanceof Error ? scopeChallengeOf(error.cause) : null;
+          error instanceof ToolCallError
+            ? error.scopeChallenge
+            : scopeChallengeOf(error);
         if (!challenge) throw error;
         // Name the metadata of the host the client connected to, as the
         // transport's own challenges do.
-        const req = (params.at(-1) as { http?: { req?: Request } } | undefined)
-          ?.http?.req;
+        const req = (params.at(-1) as ServerContext | undefined)?.http?.req;
+        const resourceMetadataUrl = req
+          ? oauthResourceMetadataUrl(req)
+          : `${mcpServerOrigin()}${OAUTH_RESOURCE_METADATA_PATH}`;
+        const message = error instanceof Error ? error.message : String(error);
         return {
-          ...errorResponse(
-            `${(error as Error).message} ${reconnectNote((error as Error).cause)}`,
-          ),
+          ...errorResponse(`${message} ${reconnectNote(challenge)}`),
           _meta: {
             [WWW_AUTHENTICATE_META]: [
-              mcpScopeChallenge(
-                challenge,
-                req ? oauthResourceMetadataUrl(req) : undefined,
-              ),
+              mcpScopeChallenge(challenge, resourceMetadataUrl),
             ],
           },
         };

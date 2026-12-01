@@ -4,6 +4,7 @@ import {
   APIError,
   APIUserAbortError,
 } from "@onkernel/sdk";
+import { scopeChallengeOf, type ScopeChallenge } from "@/lib/scope-challenge";
 
 type PaginatedPage<T> = {
   getPaginatedItems(): T[];
@@ -106,10 +107,15 @@ function errorMessage(error: unknown) {
 // Named after what the API said, so a stale session id (404) is distinguishable from an
 // org hitting its limits (429) or a fault on our side (5xx). Status codes only; the
 // message stays out.
-class ToolCallError extends Error {
+export class ToolCallError extends Error {
+  // The Kernel API's insufficient_scope challenge, when the error that caused
+  // this one carries it (see returnScopeChallenges).
+  readonly scopeChallenge: ScopeChallenge | null;
+
   constructor(name: string, message: string, cause: unknown) {
     super(message, { cause });
     this.name = name;
+    this.scopeChallenge = scopeChallengeOf(cause);
   }
 }
 
@@ -134,8 +140,11 @@ function errorName(error: unknown) {
  * Throws rather than returning an isError result: analytics reads the error category
  * from a thrown error's name, while a returned result only ever coerces to a generic
  * "Error". The MCP SDK turns the throw back into the same isError text result the client
- * saw before, so agents see no difference. safeMessage replaces upstream diagnostics
- * when they may contain secrets, without changing the error category.
+ * saw before, so agents see no difference. The exception is a refusal carrying a scope
+ * challenge: returnScopeChallenges returns it as an isError result with the challenge in
+ * _meta, which a throw cannot carry, so analytics records that call as a generic "Error".
+ * safeMessage replaces upstream diagnostics when they may contain secrets, without
+ * changing the error category.
  */
 export function throwToolError(
   toolName: string,

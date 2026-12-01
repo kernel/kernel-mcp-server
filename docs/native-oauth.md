@@ -43,7 +43,7 @@ On every request the server:
 | issuer refuses this server (`invalid_target`, `invalid_client`, …) or returns an unexpected token | 503, logged as an error                |
 
 "Challenged" means the response carries
-`WWW-Authenticate: Bearer error="insufficient_scope", resource_metadata="<this server>/.well-known/oauth-protected-resource/mcp"`,
+`WWW-Authenticate: Bearer realm="OAuth", error="insufficient_scope", resource_metadata="<this server>/.well-known/oauth-protected-resource/mcp"`,
 plus the API's `scope` when it names one, so clients sign in again (MCP
 step-up authorization). The API challenges a sign-in only when the consent
 page could grant what it lacks, and names the token's actions plus the
