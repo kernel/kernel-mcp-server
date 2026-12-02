@@ -49,6 +49,9 @@ test("creates an empty profile with an optional name, and reports a paused stora
     const paused = await call({ profile_name: "paused" });
     expect(paused.isError).toBe(true);
     expect(toolResultText(paused)).toContain("that storage is paused");
+    const empty = await call({ profile_name: "" });
+    expect(empty.isError).toBe(true);
+    expect(toolResultText(empty)).toContain("profile_name cannot be empty");
     expect((await call({ update_existing: false })).isError).toBe(true);
     expect(calls).toEqual([
       [{}, 0],

@@ -298,6 +298,7 @@ describe("manage_tasks", () => {
           task_id: "task_1",
           query: "x".repeat(1001),
         },
+        { action: "list_report_types", task_id: "task_1", query: "" },
         { action: "list", query },
       ]) {
         expect(

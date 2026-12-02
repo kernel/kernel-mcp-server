@@ -165,6 +165,10 @@ export function registerProfileCapabilities(
               "profile_name",
             ]);
             if (unused) return unused;
+            if (params.profile_name === "")
+              return errorResponse(
+                "error: profile_name cannot be empty; omit it to create an unnamed profile.",
+              );
             creatingProfile = true;
             return jsonResponse(
               await client.profiles.create(

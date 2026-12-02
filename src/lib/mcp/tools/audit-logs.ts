@@ -33,23 +33,25 @@ export function registerAuditLogTools(
           .describe("exclusive end, later than start."),
         auth_strategy: z
           .string()
+          .min(1)
           .describe("authentication strategy filter.")
           .optional(),
-        service: z.string().describe("service name filter.").optional(),
-        method: z.string().describe("http method filter.").optional(),
+        service: z.string().min(1).describe("service name filter.").optional(),
+        method: z.string().min(1).describe("http method filter.").optional(),
         exclude_method: z
-          .array(z.string())
+          .array(z.string().min(1))
           .max(10)
           .describe("http methods to exclude.")
           .optional(),
         search: z
           .string()
+          .min(1)
           .describe(
             "free-text search over path, user id, email, client ip, or status. do not include secrets.",
           )
           .optional(),
         search_user_id: z
-          .array(z.string())
+          .array(z.string().min(1))
           .max(100)
           .describe(
             "include matches for any of these user ids in addition to search matches.",

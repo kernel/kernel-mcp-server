@@ -77,6 +77,12 @@ describe("list_audit_logs", () => {
         { ...query, end: "2026-02-01T00:00:00Z" },
         { ...query, limit: 101 },
         { ...query, project: "proj_test" },
+        { ...query, auth_strategy: "" },
+        { ...query, service: "" },
+        { ...query, method: "" },
+        { ...query, search: "" },
+        { ...query, exclude_method: [""] },
+        { ...query, search_user_id: [""] },
       ]) {
         expect((await call(args)).isError).toBe(true);
       }

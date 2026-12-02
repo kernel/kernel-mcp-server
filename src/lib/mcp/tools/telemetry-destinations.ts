@@ -106,6 +106,7 @@ export function registerTelemetryDestinationTools(
           .optional(),
         query: z
           .string()
+          .min(1)
           .describe("(list) case-insensitive destination name search.")
           .optional(),
         ...paginationParams,

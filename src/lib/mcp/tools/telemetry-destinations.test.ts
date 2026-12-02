@@ -68,6 +68,7 @@ describe("manage_telemetry_destinations", () => {
       expect((await call("create", { name: "ops", endpoint })).isError).toBe(
         true,
       );
+      expect((await call("list", { query: "" })).isError).toBe(true);
       expect(calls).toEqual([{ name: "ops", query: "op", offset: 0 }, "ops"]);
     } finally {
       await close();

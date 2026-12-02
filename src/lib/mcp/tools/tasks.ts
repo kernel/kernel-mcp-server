@@ -128,6 +128,7 @@ export function registerTaskCapabilities(
           .optional(),
         query: z
           .string()
+          .min(1)
           .max(1000)
           .describe(
             "(list_report_types) describe what you want to report in your own words (max 1000 characters). ranks by meaning, not shared words or the task; ranking is off when omitted.",
