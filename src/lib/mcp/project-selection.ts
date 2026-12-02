@@ -3,10 +3,10 @@ import { z } from "zod";
 import type { McpConnectionContext } from "@/lib/mcp/auth-context";
 
 const DEFAULT_PROJECT_DESCRIPTION =
-  "optional project name or id used to scope this operation. on organization-wide connections, omit it to use the api's organization-wide or default-project behavior. on project-scoped connections, omit it or pass the fixed project returned by get_connection_context.";
+  "optional project name or id; omit for the api's default scope. on a fixed-project connection, omit or use its id from get_connection_context (no arguments).";
 
 const DEFAULT_PROJECT_ID_DESCRIPTION =
-  "deprecated: use `project` instead. optional project id used to scope this operation. on organization-wide connections, omit it to use the api's organization-wide or default-project behavior. on project-scoped connections, omit it or pass the fixed project id returned by get_connection_context.";
+  "deprecated: use `project` instead. accepts a project id under the same scoping rules.";
 
 export type ProjectSelection = {
   project?: string;

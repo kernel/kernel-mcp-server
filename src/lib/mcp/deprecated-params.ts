@@ -7,6 +7,7 @@ const AUTH_LOGIN_DEPRECATED_PARAMS = ["region", "browser_telemetry"] as const;
 
 export const DEPRECATED_TOOL_PARAMS = {
   manage_browsers: ["proxy_id", "disable_default_proxy"],
+  manage_browser_pools: ["proxy_id"],
   manage_auth_connections: [
     "proxy_mode",
     "browser_region",

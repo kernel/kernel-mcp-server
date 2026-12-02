@@ -17,6 +17,7 @@ const API_FIELD_NAMES = new Set([
   "manage_browsers:fingerprint",
   "manage_browsers:captcha",
   "manage_browsers:captcha_solver",
+  "manage_browsers:captcha_solver_enabled",
   "manage_browser_pools:stealth",
   "manage_browser_pools:captcha",
   "manage_browser_pools:captcha_solver",

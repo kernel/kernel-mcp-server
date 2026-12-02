@@ -261,7 +261,7 @@ describe("MCP credential flow", () => {
         tools.find((tool) => tool.name === "manage_vault_credentials")
           ?.description ?? "";
       expect(credentials).toContain(
-        "choosing an operation is separate from the provider choice",
+        'operation "fill" for a regular form or "webmcp_invoke" for a site tool when advertised',
       );
     } finally {
       await fixture.close();

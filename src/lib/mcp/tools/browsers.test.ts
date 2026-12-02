@@ -1241,6 +1241,58 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
 });
 
 describe("manage_browsers captcha solving and fingerprint overrides", () => {
+  test("updates the live solver, preserving false and leaving omitted controls out", async () => {
+    const calls: unknown[] = [];
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: {
+          update: async (id: string, params: unknown) => {
+            calls.push([id, params]);
+            return { session_id: id };
+          },
+        },
+      },
+    );
+    try {
+      const tool = (await client.listTools()).tools.find(
+        ({ name }) => name === "manage_browsers",
+      );
+      expect(
+        tool?.inputSchema.properties?.captcha_solver_enabled,
+      ).toMatchObject({
+        type: "boolean",
+        description: expect.stringContaining(
+          "only available on browsers launched in compatibility mode",
+        ),
+      });
+      const call = (action: string, params: Record<string, unknown>) =>
+        client.callTool({
+          name: "manage_browsers",
+          arguments: { action, session_id: "browser_1", ...params },
+        });
+      for (const params of [
+        { captcha_solver_enabled: false },
+        { captcha_solver_enabled: true },
+        { name: "renamed" },
+      ]) {
+        expect((await call("update", params)).isError).toBeUndefined();
+      }
+      expect(
+        (await call("get", { captcha_solver_enabled: false })).isError,
+      ).toBe(true);
+      expect(
+        (await call("update", { captcha_solver: { enabled: false } })).isError,
+      ).toBe(true);
+      expect(calls).toEqual([
+        ["browser_1", { captcha_solver_enabled: false }],
+        ["browser_1", { captcha_solver_enabled: true }],
+        ["browser_1", { name: "renamed" }],
+      ]);
+    } finally {
+      await close();
+    }
+  });
   test("forwards captcha_solver false and rejects update-time or conflicting settings", async () => {
     const creates: unknown[] = [];
     let updates = 0;
@@ -1494,7 +1546,7 @@ describe("manage_browsers host platform", () => {
         | undefined;
       expect(platform?.properties?.os?.enum).toEqual(["linux", "macos"]);
       expect(platform?.description).toContain(
-        "reported browser os override changes only what sites see",
+        "the reported browser os override changes only what a linux browser reports to sites",
       );
       expect(platform?.description).toContain("profile_id/profile_name");
       expect(platform?.description).toContain("platform_unavailable");
@@ -1950,11 +2002,8 @@ describe("manage_browsers save profile", () => {
       expect(profileName?.description).toContain(
         "saving does not attach it or change save_profile_changes",
       );
-      expect(browser?.description).toContain(
-        "save_profile restarts the browser: cdp, playwright, and webdriver connections close",
-      );
-      expect(browser?.description).toContain(
-        "call it at a stable point, such as right after a login completes",
+      expect(profileName?.description).toContain(
+        "save at a stable point: tabs reload and connections close",
       );
       expect(browser?.description).toContain(
         "mint a read or control live-view url",
@@ -2042,6 +2091,81 @@ describe("manage_browsers save profile", () => {
       await close();
     }
   });
+
+  test.each([
+    [400, "unsupported_profile_storage", "save_profile_changes=true"],
+    [409, "profile_storage_unavailable", "that storage is paused"],
+  ] as const)(
+    "guides save_profile storage errors (%s %s)",
+    async (status, code, guidance) => {
+      const { client, close } = await connectTestMcp(
+        registerBrowserCapabilities,
+        {
+          browsers: {
+            saveProfile: async () => {
+              throw APIError.generate(
+                status,
+                { code },
+                undefined,
+                new Headers(),
+              );
+            },
+          },
+        },
+      );
+      try {
+        const result = await client.callTool({
+          name: "manage_browsers",
+          arguments: {
+            action: "save_profile",
+            session_id: "browser_1",
+            profile_name: "snapshot",
+          },
+        });
+        expect(result.isError).toBe(true);
+        expect(toolResultText(result)).toContain(guidance);
+      } finally {
+        await close();
+      }
+    },
+  );
+
+  test.each(["create", "update"])(
+    "explains why a profile could not load on %s",
+    async (action) => {
+      const { client, close } = await connectTestMcp(
+        registerBrowserCapabilities,
+        {
+          browsers: {
+            [action]: async () => {
+              throw APIError.generate(
+                409,
+                { code: "profile_storage_unavailable" },
+                undefined,
+                new Headers(),
+              );
+            },
+          },
+        },
+      );
+      try {
+        const result = await client.callTool({
+          name: "manage_browsers",
+          arguments: {
+            action,
+            ...(action === "update" && { session_id: "browser_1" }),
+            profile_name: "work",
+          },
+        });
+        expect(result.isError).toBe(true);
+        expect(toolResultText(result)).toContain(
+          "lacks a profile-archive header or exceeds 4 GiB",
+        );
+      } finally {
+        await close();
+      }
+    },
+  );
 
   test("returns retry guidance when a save fails", async () => {
     const { client, close } = await connectTestMcp(

@@ -143,9 +143,11 @@ describe("vault OpenAPI steering", () => {
         ({ name }) => name === "manage_vault_credentials",
       );
       expect(credentials?.description).toContain(
-        'action: "invoke" and operation: "collect"',
+        'manage_vault_items action "invoke" with operation "collect"',
       );
-      expect(credentials?.description).toContain("natural top-to-bottom order");
+      expect(JSON.stringify(credentials?.inputSchema)).toContain(
+        "website's top-to-bottom order",
+      );
       expect(items?.description).toContain(
         "inputs named by the advertised fill description",
       );
@@ -157,6 +159,72 @@ describe("vault OpenAPI steering", () => {
       await fixture.close();
     }
   });
+  test("forwards a display hostname on create and permits clearing just that field", async () => {
+    const domain = "example.org";
+    const display = {
+      ...credential,
+      spec: { ...credential.spec, provider: "kernel", domain },
+    };
+    const fixture = await connectVaultTest([
+      Response.json(display),
+      Response.json({ ...display, spec: { ...display.spec, domain: "" } }),
+    ]);
+    try {
+      const tool = (await fixture.client.listTools()).tools.find(
+        ({ name }) => name === "manage_vault_credentials",
+      );
+      const spec = tool?.inputSchema.properties?.spec as {
+        anyOf?: { properties?: Record<string, unknown> }[];
+      };
+      expect(spec.anyOf?.[0].properties?.domain).toMatchObject({
+        type: "string",
+        maxLength: 253,
+        description: expect.stringContaining(
+          "anyone with the link can read it",
+        ),
+      });
+      expect(JSON.stringify(spec.anyOf?.[3].properties?.domain)).toContain(
+        "empty string clears it",
+      );
+      const fields = [
+        { name: "username", type: "text", required: false, sensitive: false },
+      ];
+      const created = await fixture.call("manage_vault_credentials", {
+        ...target,
+        action: "create",
+        provider: "kernel",
+        spec: { domain, fields },
+      });
+      expect(toolResultJSON(created).item.spec.domain).toBe(domain);
+      expect(JSON.stringify(created)).not.toContain("private-password");
+      const cleared = await fixture.call("manage_vault_credentials", {
+        ...target,
+        action: "update",
+        version: 7,
+        spec: { domain: "" },
+      });
+      expect(cleared.isError).toBeUndefined();
+      const invalid = await fixture.call("manage_vault_credentials", {
+        ...target,
+        action: "create",
+        provider: "kernel",
+        spec: { domain: "https://example.org/login", fields },
+      });
+      expect(invalid.isError).toBe(true);
+      expect(
+        fixture.requests.map(({ method, body }) => [method, body]),
+      ).toEqual([
+        [
+          "PUT",
+          { type: "credential", spec: { provider: "kernel", domain, fields } },
+        ],
+        ["PATCH", { type: "credential", version: 7, spec: { domain: "" } }],
+      ]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test.each(["ready", "pending_collection"])(
     "preserves %s public credential values, not secrets",
     (status) => {

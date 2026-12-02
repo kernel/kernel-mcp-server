@@ -16,7 +16,6 @@ const DESCRIPTION_CHAR_EXCEPTIONS: Record<string, number> = {
   // to item guidance.
   manage_vault_items: 10_000,
   manage_vault_cards: 8_000,
-  manage_vault_credentials: 6_100,
   // Reference for the helper functions available inside the repl.
   browser_repl: 7_200,
 };

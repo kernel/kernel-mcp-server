@@ -22,7 +22,9 @@ import {
 // The script budget the browser VM enforces. It is sent explicitly so the deadline the VM
 // cancels on and the deadline our request waits for come from one value, and our request
 // always outlasts the VM's rather than giving up while the script is still running.
-const SCRIPT_BUDGET_SEC = 60;
+const DEFAULT_TIMEOUT_SEC = 60;
+// Leave transport headroom inside the server's request deadline, as for exec_command.
+const MAX_TIMEOUT_SEC = 150;
 
 const executorNameSchema = z
   .string()
@@ -64,6 +66,15 @@ export function registerPlaywrightTool(
             "named executor to run the call in; each owns its own tab. omit for the active tab.",
           )
           .optional(),
+        timeout_sec: z
+          .number()
+          .int()
+          .min(1)
+          .max(MAX_TIMEOUT_SEC)
+          .describe(
+            `vm execution deadline in seconds (1-${MAX_TIMEOUT_SEC}); defaults to ${DEFAULT_TIMEOUT_SEC}.`,
+          )
+          .optional(),
       }),
       annotations: {
         title: "execute playwright code",
@@ -73,7 +84,17 @@ export function registerPlaywrightTool(
         openWorldHint: true,
       },
     },
-    async ({ code, session_id, executor, project, project_id }, ctx) => {
+    async (
+      {
+        code,
+        session_id,
+        executor,
+        project,
+        project_id,
+        timeout_sec = DEFAULT_TIMEOUT_SEC,
+      },
+      ctx,
+    ) => {
       if (!ctx.http?.authInfo) throw new Error("authentication required");
       const client = options.createKernelClient(
         ctx.http.authInfo.token,
@@ -88,10 +109,10 @@ export function registerPlaywrightTool(
           session_id,
           {
             code,
-            timeout_sec: SCRIPT_BUDGET_SEC,
+            timeout_sec,
             ...(executor !== undefined && { executor }),
           },
-          longOperationOptions(SCRIPT_BUDGET_SEC),
+          longOperationOptions(timeout_sec),
         );
 
         return jsonResponse(response);

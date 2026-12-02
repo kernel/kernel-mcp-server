@@ -10,6 +10,12 @@ import {
 } from "@/lib/mcp/browser-config";
 import { createKernelClient, type KernelClient } from "@/lib/mcp/kernel-client";
 import {
+  DEPRECATED_TOOL_PARAMS,
+  deprecatedParamConflict,
+} from "@/lib/mcp/deprecated-params";
+import { profileLoadErrorNote } from "@/lib/mcp/profile-storage";
+import { proxyConfigError, proxyConfigSchema } from "@/lib/mcp/proxy-config";
+import {
   allowedHostsDescription,
   allowedHostsSchema,
   privateHostsSchema,
@@ -57,6 +63,7 @@ type PoolConfigParams = Omit<
   captcha_solver?: BrowserPoolCreateParams["captcha_solver"];
   stealth?: boolean;
   timeout_seconds?: number;
+  proxy?: BrowserPoolCreateParams["proxy"];
   proxy_id?: string;
   fill_rate_per_minute?: number;
   chrome_policy?: Record<string, unknown>;
@@ -136,6 +143,7 @@ function buildPoolCreateParams(
       ...(params.timeout_seconds !== undefined && {
         timeout_seconds: params.timeout_seconds,
       }),
+      ...(params.proxy !== undefined && { proxy: params.proxy }),
       ...(params.proxy_id && { proxy_id: params.proxy_id }),
       ...(params.fill_rate_per_minute !== undefined && {
         fill_rate_per_minute: params.fill_rate_per_minute,
@@ -223,6 +231,7 @@ function buildPoolUpdateParams(
       ...(params.timeout_seconds !== undefined && {
         timeout_seconds: params.timeout_seconds,
       }),
+      ...(params.proxy !== undefined && { proxy: params.proxy }),
       ...(params.proxy_id !== undefined && { proxy_id: params.proxy_id }),
       ...(params.fill_rate_per_minute !== undefined && {
         fill_rate_per_minute: params.fill_rate_per_minute,
@@ -278,6 +287,7 @@ function summarizeBrowserPool(pool: BrowserPool) {
       start_replay: config.start_replay,
       start_url: config.start_url,
       profile_id: pool.profile_id,
+      proxy: config.proxy,
       proxy_id: config.proxy_id,
       network: config.network,
       viewport: config.viewport,
@@ -312,6 +322,7 @@ function summarizeAcquiredBrowser(browser: BrowserPoolAcquireResponse) {
     location: browser.location,
     pool: browser.pool,
     profile: browser.profile,
+    proxy: browser.proxy,
     proxy_id: browser.proxy_id,
     replay: browser.replay,
     network: browser.network,
@@ -349,7 +360,7 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
     "manage_browser_pools",
     {
       description:
-        'manage pre-warmed browser pools when an agent needs fast browser acquisition or reusable session capacity. use "list" for a compact pool inventory, "get" for full details, "acquire" before controlling a pooled browser, and "release" when the browser should return to the pool. start_replay can set the pool default or override one acquire; acquire returns replay metadata when recording starts and leased_at showing when the pooled session was last leased.',
+        'manage pre-warmed browser pools: "create" a pool, "update" its settings, "list" or "get" pools, "acquire" a browser lease, "release" it, "flush" idle browsers, or "delete" the pool.',
       inputSchema: z.object({
         ...projectSelectionInputSchema(),
         action: z
@@ -411,13 +422,13 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           .optional(),
         captcha_solver: browserCaptchaSolverSchema
           .describe(
-            "(create, update) automatic captcha handling for authorized site access. disabled by default and does not select egress; without proxy_id, direct egress remains unless the deprecated compatibility setting is true.",
+            "(create, update) automatic captcha handling for authorized sites; off by default. enabling it alone does not change egress. on update, direct egress stays direct unless a proxy or the deprecated compatibility setting is also selected.",
           )
           .optional(),
         stealth: z
           .boolean()
           .describe(
-            "deprecated site-compatibility setting. use only on sites and accounts the user is authorized to access. true enables automatic captcha handling and, without proxy_id, KERNEL's compatibility proxy; on update it moves direct egress there. incompatible with captcha_solver.enabled=false.",
+            "(create, update) deprecated site-compatibility setting; use captcha_solver and proxy. true enables captcha handling and, without proxy or proxy_id, uses KERNEL's default compatibility proxy on create or switches direct pools to it on update. defaults to false on create; incompatible with captcha_solver.enabled=false.",
           )
           .optional(),
         timeout_seconds: browserPoolTimeoutSchema
@@ -449,10 +460,16 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
             "(update) remove the profile from the pool. cannot use with profile_id or profile_name.",
           )
           .optional(),
+        proxy: proxyConfigSchema()
+          .strict()
+          .describe(
+            "(create, update) select exactly one of id, name, or mode; proxies must be in the pool's project and names must match one active proxy. mode=direct forces direct egress; mode=default uses KERNEL's default compatibility proxy if automatic captcha handling is on, or direct otherwise. proxy choice does not affect captcha handling. omit on create for direct unless the deprecated compatibility setting is on; on update, omit to keep the proxy or set it for browsers warmed after the update.",
+          )
+          .optional(),
         proxy_id: z
           .string()
           .describe(
-            "(create, update) proxy for pool browsers. on update, an empty string clears the proxy.",
+            "deprecated: use `proxy` instead. (create, update) id of a proxy in the pool's project; cannot combine with proxy. on update, empty clears it; omit to keep it.",
           )
           .optional(),
         fill_rate_per_minute: browserPoolFillRateSchema
@@ -621,6 +638,21 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
       );
 
       try {
+        if (params.proxy !== undefined) {
+          if (params.action !== "create" && params.action !== "update") {
+            return errorResponse(
+              "error: proxy applies only to create and update.",
+            );
+          }
+          const error =
+            proxyConfigError("proxy", params.proxy) ??
+            deprecatedParamConflict(
+              "proxy",
+              params,
+              DEPRECATED_TOOL_PARAMS.manage_browser_pools,
+            );
+          if (error) return errorResponse(`error: ${error}`);
+        }
         if (
           params.stealth === true &&
           params.captcha_solver?.enabled === false
@@ -770,6 +802,7 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
             const poolId = browser.pool?.id ?? params.id_or_name;
             return jsonResponse({
               browser: summarizeAcquiredBrowser(browser),
+              note: "leased_at is when this browser was last leased.",
               next_actions: [
                 `use computer_action with session_id "${browser.session_id}" to control this browser.`,
                 `when finished, use manage_browser_pools with action "release", id_or_name "${poolId}", and session_id "${browser.session_id}".`,
@@ -794,7 +827,12 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           }
         }
       } catch (error) {
-        throwToolError("manage_browser_pools", params.action, error);
+        throwToolError(
+          "manage_browser_pools",
+          params.action,
+          error,
+          params.action === "acquire" ? profileLoadErrorNote(error) : undefined,
+        );
       }
     },
   );

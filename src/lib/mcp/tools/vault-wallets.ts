@@ -32,7 +32,7 @@ export function registerVaultWalletTools(
     "manage_vault_wallets",
     {
       description:
-        'connect payment wallets without exposing secrets. "create" upserts by immutable key; duplicates cannot replace grants, bindings, or token_refresh; shop pay returns shop_pay_oauth to be shared unchanged. "payment_methods" reads live methods. "link_balance_setup" gets an eligible connected link wallet\'s user-completed balance page. KERNEL create may return an empty wallet; "add_payment_method" starts enrollment and "remove_payment_method" removes a selected card after explicit confirmation; scoped keys need vaults:write plus vaults:use. share oauth, enrollment, and setup urls privately with the intended user; never open or log them; capture tokens are omitted. call manage_vault_items action "get" for link expansions. a connected link wallet returns item.description with the checkout flow. trusted backends, never chat, supply customer-managed grants and vgs; mcp cannot replace grants, so use a fresh key and retain unresolved payments. never provide card data or oauth codes; calls are not retried automatically.',
+        'connect payment wallets: "create" upserts by immutable key, "payment_methods" reads live methods, "link_balance_setup" gets the user-completed balance setup page, "add_payment_method" starts KERNEL card enrollment, and "remove_payment_method" removes a selected KERNEL card after confirmation. share oauth, enrollment, and setup links privately with the intended user; never open or log them. never ask for card data or oauth secrets in chat; vgs wallets are api-only. a connected link wallet returns item.description with the checkout flow.',
       inputSchema: vaultToolInput({
         ...vaultItemSchema,
         key: vaultKeySchema(),
@@ -51,13 +51,13 @@ export function registerVaultWalletTools(
           .min(1)
           .max(128)
           .describe(
-            "(remove_payment_method) id from the wallet's payment_methods expansion. removes only that card and leaves the wallet connected even when no cards remain. purchase_unresolved means an unresolved purchase blocks removal; an uncertain provider outcome leaves the method removal_pending, refusing payments, until a later advertised retry.",
+            "(remove_payment_method) id from payment_methods. scoped keys need vaults:write plus vaults:use.",
           )
           .optional(),
         enrollment: z
           .enum(["hosted", "server"])
           .describe(
-            "(add_payment_method) hosted (default) returns a single-use 30-minute card_enrollment link for the cardholder. server returns a single-use 5-minute card_ingest url for the issuer's backend and requires organization card-ingest configuration. failed or expired enrollment does not affect other methods.",
+            "(add_payment_method) hosted (default) enrolls the cardholder; server is for a trusted issuer backend and requires org card-ingest setup. scoped keys need vaults:write plus vaults:use.",
           )
           .optional(),
         desired_balance_amount: z
@@ -89,7 +89,7 @@ export function registerVaultWalletTools(
             shopPayWalletSpecSchema,
           ])
           .describe(
-            '(create) specification object, not a {type, spec} envelope. embedded provider must match provider. link: {"authorization":{"method":"oauth","client":{"type":"kernel_managed"}}}, or customer_managed with provider_config (exactly one id/name), write-only tokens from a trusted backend, and optional token_refresh. omit token_refresh or use `kernel` with access_token plus refresh_token, then stop refreshing that grant; use `customer` with access_token only when the backend keeps and rotates the refresh token and replaces the access token through the KERNEL api. token_refresh is fixed at creation. agentcard: {} to enroll, optionally provider_config and/or user_id; customer-owned configs validate and import the existing user before creation (a failed validation creates nothing and can be corrected and retried), while KERNEL-managed credentials require prior enrollment under the same config. KERNEL: {}; creation may return an empty connected wallet, then add_payment_method uses enrollment hosted for a cardholder link or server for an issuer card-ingest url. shop pay: {"authorization":{"method":"oauth","client":{"type":"kernel_managed"}}}; creation returns a shop_pay_oauth action and the connected wallet exposes saved cards through payment_methods. no card data in tool input.',
+            '(create) specification object, not a {type, spec} envelope. embedded provider must match provider. link: {"authorization":{"method":"oauth","client":{"type":"kernel_managed"}}}, or customer_managed with provider_config (exactly one id/name), write-only tokens from a trusted backend, and optional token_refresh. omit token_refresh or use `kernel` with access_token plus refresh_token, then stop refreshing that grant; use `customer` with access_token only when the backend keeps and rotates the refresh token and replaces the access token through the KERNEL api. token_refresh is fixed at creation. agentcard: {} to enroll, optionally provider_config and/or user_id; customer-owned configs validate and import the existing user before creation (a failed validation creates nothing and can be corrected and retried), while KERNEL-managed credentials require prior enrollment under the same config. KERNEL: {}. shop pay: {"authorization":{"method":"oauth","client":{"type":"kernel_managed"}}}. duplicates cannot replace grants, bindings, or token_refresh; use a fresh key and retain unresolved payments. no card data in tool input.',
           )
           .optional(),
       }),
