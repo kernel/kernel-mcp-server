@@ -82,8 +82,9 @@ describe("Shop Pay vault coverage", () => {
       expect(providerConfigs?.inputSchema.properties?.provider).toMatchObject({
         enum: ["link", "agentcard"],
       });
-      expect(wallets?.description).toContain("shop_pay_oauth");
-      expect(wallets?.description).toContain("shared unchanged");
+      expect(wallets?.description).toContain(
+        "share oauth, enrollment, and setup links privately",
+      );
       expect(cards?.description).toContain(
         "the card's guidance covers billing fill and confirm_transaction",
       );
@@ -95,6 +96,9 @@ describe("Shop Pay vault coverage", () => {
       );
       expect(itemInputs.description).toContain("order_id");
       expect(itemInputs.description).toContain("payment_declined");
+      expect(itemInputs.description).toContain(
+        "KERNEL cards store them with the purchase",
+      );
 
       const cardSchema = cards?.inputSchema.properties?.spec as
         | { anyOf?: Array<{ properties?: Record<string, unknown> }> }

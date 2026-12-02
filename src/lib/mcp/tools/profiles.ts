@@ -1,19 +1,23 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { APIError } from "@onkernel/sdk";
 import { z } from "zod";
 import {
   defaultMcpDependencies,
   type McpDependencies,
 } from "@/lib/mcp/dependencies";
 import type { KernelClient } from "@/lib/mcp/kernel-client";
+import { profileLoadErrorNote } from "@/lib/mcp/profile-storage";
 import {
   registerJsonResourceCollection,
   registerJsonResourceTemplate,
 } from "@/lib/mcp/resource-templates";
 import {
+  apiErrorCode,
   errorResponse,
   itemsJsonResponse,
   jsonResponse,
   paginatedJsonResponse,
+  rejectUnusedFields,
   textResponse,
   throwToolError,
 } from "@/lib/mcp/responses";
@@ -105,16 +109,16 @@ export function registerProfileCapabilities(
     "manage_profiles",
     {
       description:
-        'manage browser profiles when an agent needs persistent cookies, login state, or reusable browser state. use "setup" for a guided login session, "list" to find a profile, "get" to retrieve one, "rename" to change its name, and "delete" only when a profile should be removed. do not rename a profile while a browser is using it because that session may no longer save changes back to the profile.',
+        'manage reusable browser state: "create" an empty profile, "setup" with a guided login, "list" or "get" existing profiles, "rename" a profile, or "delete" it. do not rename a profile in use: that browser may no longer save to it.',
       inputSchema: z.object({
         ...projectSelectionInputSchema(),
         action: z
-          .enum(["setup", "list", "get", "rename", "delete"])
+          .enum(["create", "setup", "list", "get", "rename", "delete"])
           .describe("operation to perform."),
         profile_name: z
           .string()
           .describe(
-            "(setup, get, rename, delete) profile name. (list) exact-match name filter. for setup: 1-255 chars.",
+            "(create) optional name unique in the project. (setup) required name, 1-255 chars. (get, rename, delete) profile name. (list) exact name filter.",
           )
           .optional(),
         profile_id: z
@@ -149,8 +153,28 @@ export function registerProfileCapabilities(
         projectForOperation(ctx.http.authInfo, params),
       );
 
+      let creatingProfile = false;
+      let loadingProfile = false;
       try {
         switch (params.action) {
+          case "create": {
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+              "project",
+              "project_id",
+              "profile_name",
+            ]);
+            if (unused) return unused;
+            creatingProfile = true;
+            return jsonResponse(
+              await client.profiles.create(
+                params.profile_name === undefined
+                  ? {}
+                  : { name: params.profile_name },
+                { maxRetries: 0, signal: ctx.mcpReq.signal },
+              ),
+            );
+          }
           case "setup": {
             if (!params.profile_name)
               return errorResponse(
@@ -184,6 +208,7 @@ export function registerProfileCapabilities(
               }
               profile = existingProfile;
             } else {
+              creatingProfile = true;
               profile = await client.profiles.create({
                 name: params.profile_name,
               });
@@ -191,6 +216,7 @@ export function registerProfileCapabilities(
               isNewProfile = true;
             }
 
+            loadingProfile = true;
             const browser = await client.browsers.create({
               stealth: true,
               timeout_seconds: 300,
@@ -276,7 +302,15 @@ export function registerProfileCapabilities(
           }
         }
       } catch (error) {
-        throwToolError("manage_profiles", params.action, error);
+        const note = loadingProfile
+          ? profileLoadErrorNote(error)
+          : creatingProfile &&
+              error instanceof APIError &&
+              error.status === 409 &&
+              apiErrorCode(error) === "profile_storage_unavailable"
+            ? "the new profile would use the organization's own bucket, and that storage is paused."
+            : undefined;
+        throwToolError("manage_profiles", params.action, error, note);
       }
     },
   );

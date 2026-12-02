@@ -17,6 +17,12 @@ import {
 
 const text = () =>
   z.string().refine((value) => Buffer.byteLength(value, "utf8") <= 16384);
+const credentialDomain = z
+  .string()
+  .max(253)
+  .regex(
+    /^[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?)*\.?$/i,
+  );
 const fieldName = () => z.string().regex(/^[a-zA-Z][a-zA-Z0-9_]{0,63}$/);
 const fieldLabel = () =>
   z
@@ -78,6 +84,11 @@ const createSpec = z
       .describe(
         "recognizable site or service name only; display text, not destination policy.",
       ),
+    domain: credentialDomain
+      .describe(
+        "login hostname without a scheme or path. shows the site's icon and hostname on collection pages and previews; anyone with the link can read it without the token. display only, not destination policy.",
+      )
+      .optional(),
     fields: z
       .array(definition)
       .min(1)
@@ -181,6 +192,12 @@ const updateSpec = z
       .describe(
         "replacement site/service display name. empty string clears it.",
       ),
+    domain: z
+      .union([credentialDomain, z.literal("")])
+      .describe(
+        "replacement display-only hostname, visible to anyone with the collection link. empty string clears it.",
+      )
+      .optional(),
     remove_fields: z
       .array(fieldName())
       .min(1)
@@ -215,6 +232,7 @@ const updateSpec = z
   .refine(
     (spec) =>
       spec.description !== undefined ||
+      spec.domain !== undefined ||
       spec.remove_fields !== undefined ||
       spec.add_fields !== undefined ||
       spec.fields !== undefined,
@@ -239,10 +257,10 @@ export function registerVaultCredentialTools(
     "manage_vault_credentials",
     {
       description:
-        'create or update credential items in a per-end-user vault. first list the vault with manage_vault_items and reuse an existing credential for the site: use a ready KERNEL or managed_auth credential with fill or an advertised webmcp_invoke, 1pw_fill a ready 1password credential, and reuse a connected 1password credential_account for new 1password credentials. never claim access the vault does not hold. an existing managed auth connection in the same project with a saved KERNEL credential can be reused with provider:"managed_auth" and spec {connection_id, optional description}; the vault item stores no values, follows future saved-credential changes, and offers no collection form. this is a reuse path, not a new collection choice. otherwise there are two credential paths for collecting a new login. before creating one, ask the user which they prefer by asking where their login for the site lives, for example: "is your example.com login saved in your own 1password, or would you rather enter it in a secure KERNEL form?" set provider to match; never choose for them. provider:"kernel" is KERNEL-hosted collection: the user enters values in a KERNEL-hosted form and the agent uses them through value-free bindings. provider:"1password" is 1password brokered approval: the user connects their 1password account once, approves each login request in the 1password app, and the 1password extension, loaded into the browser on demand, fills and submits; KERNEL stores no values. 1password supports only logins in the owner\'s own non-shared vault, not shared-vault items or passkeys; use KERNEL-hosted collection for those, or if the user declines 1password or that path fails. ' +
-        'KERNEL path: use only the recognizable site name as description; explicitly set sensitive:false for ordinary usernames/emails. each field may include an optional non-secret human-readable label; name remains the stable key for updates and browser fills. passwords, totp seeds, and passkeys must be sensitive. never store payment-card data here; use wallet, payment_request, or card items for payment checkout. for human collection, omit values and present the returned bearer collection url privately to the intended user, outside the agent-controlled browser. never ask for passwords, totp seeds, or passkeys in chat. totp values require trusted provisioning and have no hosted input. passkeys also have no hosted input: import a json-encoded fido cxf passkey object through trusted provisioning, or declare an optional empty passkey field and use manage_vault_items operation register_passkey to create one on a website. on create, fields is an ordered array of named definitions: inspect the website and list fields in its natural top-to-bottom order because this directly controls the user-facing collection form. updates can atomically remove definitions and their values, append add_fields, then set values through fields keyed by name. to change an existing definition, remove and add it again; the old value is deleted. updates require the latest version and optionally expected_item_id from an earlier read. omitted properties are preserved; null or empty strings clear supported values. clearing a required totp or passkey is unsupported because hosted collection cannot restore it. hosted forms require populated required inputs. to reopen collection, use manage_vault_items with action: "invoke" and operation: "collect". use manage_vault_items get with wait for readiness. once ready, choosing an operation is separate from the provider choice above: invoke fill to write supported fields into an ordinary web form without submitting it; passkeys cannot be selector-filled. when advertised, invoke arm_passkey to sign in through webauthn, register_passkey to create and store a passkey in an empty field, and disarm_passkey after the browser task. invoke webmcp_invoke, only when listed in available_operations, to bind supported credential fields to null input slots of a live webmcp tool, which may submit the form or have other side effects. obtain explicit user approval before either, and never automatically retry an uncertain fill or an unknown webmcp_invoke outcome. for edits to already-ready items compare versions without wait. explicitly non-sensitive text/email values are returned; sensitive values, totp seeds, and passkeys are omitted. ' +
-        '1password path: reuse a connected credential_account in the vault; otherwise use action "connect_account" with provider:"1password" and a new key, and present the returned 1password authorization url only to the account owner, outside the agent-controlled browser, once manage_vault_items get reports the account connected, confirm with the owner which site logins to request (1-5, approved together), then create the credential with provider:"1password" and spec {account: the account item key, logins: [{website, optional reason/keywords}], optional goal}. 1password credentials cannot be updated. then invoke 1pw_create_access_request; it needs no browser, and no approval link exists before that request. create a browser with this vault attached only when the login is ready to fill. approval is a human action in the 1password app: give the returned native onepassword:// approval link unmodified only to the account owner, outside the agent-controlled browser, and never open, decode, or approve it yourself. credentials backed by a customer-supplied 1password access token and integration key are created and rotated by the integrating developer through the KERNEL api, not through mcp. importing an access request already approved with those same secrets also requires its request and entry identifiers plus resolved credential references; it creates a ready item without another request and remains api-only. never ask for or accept those secrets or references in chat. this is unrelated to manage_credential_providers. ' +
-        "writes are never automatically retried; reconcile conflicts or uncertain outcomes before any further write.",
+        'configure credentials in a per-user vault. first use manage_vault_items action "list" and reuse an existing credential for the site; never claim access the vault does not hold. provider:"managed_auth" reuses an existing same-project connection with a saved KERNEL credential; it stores no values, follows future saved-credential changes, and has no collection form. for a new login, ask the user to choose: is it saved in their own 1password, or would they rather enter it in a secure KERNEL form? never choose the provider for them. 1password supports personal, non-shared logins only, not passkeys. offer KERNEL-hosted collection if 1password is unsuitable or declined. ' +
+        'KERNEL: "create" defines a form; "update" edits it with the current version. omit values for private collection, and give the returned bearer url only to the intended user outside the agent-controlled browser. never ask for passwords, totp seeds, or passkeys in chat or store card data here. to reopen collection, use manage_vault_items action "invoke" with operation "collect". when ready, use manage_vault_items action "invoke" with operation "fill" for a regular form or "webmcp_invoke" for a site tool when advertised. obtain explicit user approval before using a credential. ' +
+        '1password: reuse a connected credential_account from this vault, or call "connect_account" with provider="1password" and a new key. share the authorization link privately with the owner; use manage_vault_items action "get" to see when it is connected. confirm which 1-5 logins to request, then use "create" and manage_vault_items action "invoke" with operation "1pw_create_access_request". no approval link exists before that request. give the returned onepassword:// link unchanged to the owner outside the agent-controlled browser; never open, decode, or approve it yourself. only after approval, use manage_browsers action "create" with the vault attached and manage_vault_items action "invoke" with operation "1pw_fill". the extension fills and submits; KERNEL stores no login values. imported approvals and stored tokens are api-only; never ask for their keys, tokens or references in chat. ' +
+        "writes are not retried automatically; reconcile conflicts or uncertain outcomes first.",
       inputSchema: vaultToolInput({
         ...vaultItemSchema,
         key: vaultKeySchema(),
@@ -261,7 +279,7 @@ export function registerVaultCredentialTools(
             updateSpec,
           ])
           .describe(
-            "(create, update) KERNEL create: description and ordered fields. 1password create: account key, 1-5 logins, and optional goal. managed_auth create: connection_id and optional immutable description. update (KERNEL only): description, remove_fields, add_fields, and/or values keyed by field name.",
+            "(create, update) KERNEL create: description, domain, and ordered fields. 1password create: account key, logins, and optional goal. managed_auth create: connection_id and optional immutable description. KERNEL update: domain, description, remove_fields, add_fields, and/or values by field name; omitted properties are preserved.",
           )
           .refine(
             (spec) =>
@@ -385,7 +403,7 @@ export function registerVaultCredentialTools(
           const parsed = createSpec.safeParse(params.spec);
           if (!parsed.success)
             return errorResponse(
-              'provider: "kernel" create requires spec {description?, fields}. no request was sent.',
+              'provider: "kernel" create requires spec {description?, domain?, fields}. no request was sent.',
             );
           const spec = parsed.data;
           item = await client.vaults.items.upsert(
@@ -407,7 +425,7 @@ export function registerVaultCredentialTools(
           const parsed = updateSpec.safeParse(params.spec);
           if (!parsed.success)
             return errorResponse(
-              "update requires spec {description?, remove_fields?, add_fields?, fields?}. no request was sent.",
+              "update requires spec {description?, domain?, remove_fields?, add_fields?, fields?}. no request was sent.",
             );
           const spec = parsed.data;
           item = await client.vaults.items.update(

@@ -1,6 +1,7 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test";
+import { Kernel } from "@onkernel/sdk";
 import {
   connectTestMcp,
   toolResultJSON,
@@ -55,8 +56,7 @@ describe("manage_apps invocation contract", () => {
       const tools = await client.listTools();
       const appTool = tools.tools.find((tool) => tool.name === "manage_apps");
       expect(appTool).toBeDefined();
-      expect(appTool?.description).toContain("leased_at");
-      expect(appTool?.description).toContain("replay metadata");
+      expect(appTool?.description).toContain("queues one and returns its id");
 
       const result = await client.callTool({
         name: "manage_apps",
@@ -178,6 +178,9 @@ describe("manage_apps invocation contract", () => {
             },
           },
         ],
+        note: expect.stringContaining(
+          "leased_at is when a pooled session was last leased",
+        ),
       });
     } finally {
       await close();
@@ -296,6 +299,175 @@ describe("manage_apps invocation contract", () => {
           },
         ],
         ["deleteBrowsers", "inv_123"],
+      ]);
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("manage_apps deployments and cancellation", () => {
+  test("sends public GitHub source and exact runtime policy as multipart JSON", async () => {
+    const calls: unknown[] = [];
+    const kernel = new Kernel({
+      apiKey: "test-token",
+      project: "proj_test",
+      baseURL: "https://kernel.example",
+      fetch: async (input, init) => {
+        if (input === "data:,") return new Response("");
+        const request = new Request(input, init);
+        expect(request.url).toBe("https://kernel.example/deployments");
+        expect(request.method).toBe("POST");
+        expect(request.headers.get("authorization")).toBe("Bearer test-token");
+        calls.push(Object.fromEntries(await request.formData()));
+        return Response.json({
+          id: "dep_123",
+          status: "queued",
+          env_vars: { SHOULD_NOT_APPEAR: "do-not-return" },
+        });
+      },
+    });
+    const projects: unknown[] = [];
+    const { client, close } = await connectTestMcp((server) => {
+      registerAppCapabilities(server, {
+        createKernelClient: (token, project) => {
+          projects.push([token, project]);
+          return kernel;
+        },
+      });
+    }, {});
+    const source = {
+      type: "github",
+      url: "https://github.com/example/project",
+      ref: "stable",
+      path: "apps/demo",
+      entrypoint: "index.ts",
+    };
+    const runtime_policy = {
+      statements: [
+        {
+          action: "invocations:write",
+          resource: "projects/proj_test/invocations/*",
+        },
+      ],
+    };
+    const args = {
+      action: "create_deployment",
+      source,
+      version: "v1",
+      region: "aws.us-east-1a",
+      force: false,
+      runtime_policy,
+    };
+    const call = (arguments_: Record<string, unknown>) =>
+      client.callTool({ name: "manage_apps", arguments: arguments_ });
+    try {
+      const tool = (await client.listTools()).tools.find(
+        ({ name }) => name === "manage_apps",
+      );
+      expect(tool?.inputSchema.properties?.runtime_policy).toMatchObject({
+        description: expect.stringContaining("fresh 65-minute key"),
+      });
+      expect(tool?.inputSchema.properties?.force).toMatchObject({
+        type: "boolean",
+      });
+      expect(tool?.inputSchema.properties?.source).toMatchObject({
+        additionalProperties: false,
+      });
+      const created = await call(args);
+      expect(created.isError).toBeUndefined();
+      expect(toolResultJSON(created)).toMatchObject({
+        id: "dep_123",
+        note: expect.stringContaining('manage_apps action "get_deployment"'),
+      });
+      expect(toolResultJSON(created)).not.toHaveProperty("env_vars");
+      expect(
+        (await call({ action: "create_deployment", source })).isError,
+      ).toBeUndefined();
+      for (const input of [
+        { ...args, project: "another" },
+        {
+          ...args,
+          source: {
+            ...source,
+            auth: { method: "github_token", token: "test-only" },
+          },
+        },
+        {
+          ...args,
+          source: {
+            ...source,
+            url: "https://github.com/example/project/tree/main",
+          },
+        },
+        { ...args, env_vars: { SECRET: "test-only" } },
+        { ...args, runtime_policy: { statements: [] } },
+        ...[
+          "invocations:*",
+          "browsers:read",
+          "api_keys:issue_beyond_expiry",
+        ].map((action) => ({
+          ...args,
+          runtime_policy: {
+            statements: [
+              { action, resource: "projects/proj_test/invocations/*" },
+            ],
+          },
+        })),
+        { ...args, action: "list_deployments" },
+      ]) {
+        expect((await call(input)).isError).toBe(true);
+      }
+      expect(projects.slice(0, 2)).toEqual([
+        ["test-token", "proj_test"],
+        ["test-token", "proj_test"],
+      ]);
+      expect(calls).toEqual([
+        {
+          source: JSON.stringify(source),
+          version: "v1",
+          region: "aws.us-east-1a",
+          force: "false",
+          runtime_policy: JSON.stringify(runtime_policy),
+        },
+        { source: JSON.stringify(source) },
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("cancels an invocation without permitting output or a forged success", async () => {
+    const calls: unknown[] = [];
+    const { client, close } = await connectTestMcp(registerAppCapabilities, {
+      invocations: {
+        update: async (
+          id: string,
+          body: unknown,
+          options: { maxRetries: number },
+        ) => {
+          calls.push({ id, body, maxRetries: options.maxRetries });
+          return { id, status: "failed" };
+        },
+      },
+    });
+    try {
+      const args = { action: "cancel_invocation", invocation_id: "inv_123" };
+      const cancel = (params: Record<string, unknown>) =>
+        client.callTool({ name: "manage_apps", arguments: params });
+      expect(toolResultJSON(await cancel(args))).toMatchObject({
+        id: "inv_123",
+        status: "failed",
+      });
+      for (const params of [
+        { action: "cancel_invocation" },
+        { ...args, output: "{}" },
+        { ...args, invocation_status: "succeeded" },
+      ]) {
+        expect((await cancel(params)).isError).toBe(true);
+      }
+      expect(calls).toEqual([
+        { id: "inv_123", body: { status: "failed" }, maxRetries: 0 },
       ]);
     } finally {
       await close();

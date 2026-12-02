@@ -1,8 +1,9 @@
 /// <reference types="bun-types" />
 import type { McpServer } from "@modelcontextprotocol/server";
+import { APIError } from "@onkernel/sdk";
 
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
-import type { z } from "zod";
+import { z } from "zod";
 import { projectScopedExtra } from "@/lib/mcp/auth-context.test-fixtures";
 import {
   kernelClientMock,
@@ -132,6 +133,89 @@ describe("browser-pool contract parity", () => {
     });
     expect(response.browser_pool.config).not.toHaveProperty("profile");
     expect(response.browser_pool.config).not.toHaveProperty("extensions");
+  });
+
+  test("forwards proxy selectors and modes on create and update, preserving legacy clearing", async () => {
+    const calls: unknown[] = [];
+    const proxy = { mode: "direct" };
+    const response = {
+      ...pool(),
+      browser_pool_config: { ...pool().browser_pool_config, proxy },
+    };
+    kernelClientMock.factory = () => ({
+      browserPools: {
+        create: async (params: unknown) => {
+          calls.push(params);
+          return response;
+        },
+        update: async (id: string, params: unknown) => {
+          calls.push([id, params]);
+          return response;
+        },
+      },
+    });
+    const { handler, schema } = captureBrowserPoolTool();
+    expect(JSON.stringify(z.toJSONSchema(schema.proxy))).toContain(
+      "browsers warmed after the update",
+    );
+    expect(z.toJSONSchema(schema.proxy_id)).toMatchObject({
+      description: expect.stringContaining("deprecated: "),
+    });
+    const result = await handler(
+      {
+        action: "create",
+        size: 1,
+        proxy: { name: "named" },
+        captcha_solver: { enabled: false },
+      },
+      auth,
+    );
+    expect(
+      JSON.parse(result.content[0].text).browser_pool.config.proxy,
+    ).toEqual(proxy);
+    for (const proxy of [
+      { id: "proxy_1" },
+      { mode: "default" },
+      { mode: "direct" },
+    ]) {
+      expect(
+        (await handler({ action: "update", id_or_name: "pool_1", proxy }, auth))
+          .isError,
+      ).toBeUndefined();
+    }
+    expect(
+      (
+        await handler(
+          { action: "update", id_or_name: "pool_1", proxy_id: "" },
+          auth,
+        )
+      ).isError,
+    ).toBeUndefined();
+    for (const args of [
+      { action: "update", proxy: {}, id_or_name: "pool_1" },
+      {
+        action: "update",
+        proxy: { name: "named", mode: "direct" },
+        id_or_name: "pool_1",
+      },
+      {
+        action: "update",
+        proxy: { mode: "direct" },
+        proxy_id: "",
+        id_or_name: "pool_1",
+      },
+      { action: "acquire", proxy, id_or_name: "pool_1" },
+    ]) {
+      const rejected = await handler(args, auth);
+      expect(rejected.isError).toBe(true);
+    }
+    expect(calls).toEqual([
+      { size: 1, proxy: { name: "named" }, captcha_solver: { enabled: false } },
+      ["pool_1", { proxy: { id: "proxy_1" } }],
+      ["pool_1", { proxy: { mode: "default" } }],
+      ["pool_1", { proxy: { mode: "direct" } }],
+      ["pool_1", { proxy_id: "" }],
+    ]);
   });
 
   test("rejects stealth with captcha solving explicitly disabled", async () => {
@@ -497,7 +581,7 @@ describe("browser-pool contract parity", () => {
         },
       },
     });
-    const { handler, description } = captureBrowserPoolTool();
+    const { handler } = captureBrowserPoolTool();
 
     const result = await handler(
       {
@@ -515,7 +599,7 @@ describe("browser-pool contract parity", () => {
       auth,
     );
 
-    expect(description).toContain("leased_at");
+    expect(JSON.parse(result.content[0].text).note).toContain("leased_at");
     expect(acquireCalls).toEqual([
       [
         "pool_1",
@@ -543,6 +627,28 @@ describe("browser-pool contract parity", () => {
         started_at: "2026-08-08T12:34:56Z",
       },
     });
+  });
+
+  test("explains an acquire-time profile storage conflict", async () => {
+    kernelClientMock.factory = () => ({
+      browserPools: {
+        acquire: async () => {
+          throw APIError.generate(
+            409,
+            { code: "profile_storage_unavailable" },
+            undefined,
+            new Headers(),
+          );
+        },
+      },
+    });
+    const { handler } = captureBrowserPoolTool();
+    await expect(
+      handler(
+        { action: "acquire", id_or_name: "pool_1", profile_id: "prf_1" },
+        auth,
+      ),
+    ).rejects.toThrow("storage is paused or unreachable");
   });
 
   test("forwards list filters and pagination", async () => {

@@ -1,4 +1,5 @@
 import { describe, expect, test } from "bun:test";
+import { APIError } from "@onkernel/sdk";
 import { beginAuthLogin } from "./managed-auth-state";
 import type { ManagedAuth } from "@onkernel/sdk/resources/auth/connections";
 import {
@@ -48,6 +49,28 @@ describe("managed-auth start/resume state machine", () => {
     expect(calls.retrieve).toBe(1);
     expect(calls.login).toBe(0);
   });
+
+  test.each([
+    ["profile_storage_unavailable", "that storage is paused"],
+    ["conflict", "retry the same request"],
+  ])(
+    "secure App explains create-time storage error %s without starting login",
+    async (code, advice) => {
+      const { client, calls } = fakeClient({
+        initial: connection(),
+        createError: APIError.generate(400, { code }, undefined, new Headers()),
+      });
+      await expect(
+        beginAuthLogin(client, {
+          mode: "new_login",
+          domain: "example.com",
+          profile_name: "work",
+        }),
+      ).rejects.toThrow(advice);
+      expect(calls.retrieve).toBe(0);
+      expect(calls.login).toBe(0);
+    },
+  );
 
   test("secure App login defaults replay and operational telemetry on", async () => {
     const initial = connection();

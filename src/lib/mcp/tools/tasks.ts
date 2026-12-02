@@ -126,6 +126,13 @@ export function registerTaskCapabilities(
             "(list) only tasks linked to this browser id. (submit_report) browser where the event was observed; it must belong to the task project, deleted browsers are accepted, and it is linked to the task if needed.",
           )
           .optional(),
+        query: z
+          .string()
+          .max(1000)
+          .describe(
+            "(list_report_types) describe what you want to report in your own words (max 1000 characters). ranks by meaning, not shared words or the task; ranking is off when omitted.",
+          )
+          .optional(),
         report_type: z
           .string()
           .min(1)
@@ -282,6 +289,7 @@ export function registerTaskCapabilities(
               "project",
               "project_id",
               "task_id",
+              "query",
               "limit",
               "offset",
             ]);
@@ -291,13 +299,21 @@ export function registerTaskCapabilities(
                 "error: task_id is required for list_report_types.",
               );
             }
-            const page = await client.reportTypes.list({
-              task_id: params.task_id,
-              ...(params.limit !== undefined && { limit: params.limit }),
-              ...(params.offset !== undefined && { offset: params.offset }),
-            });
-            return paginatedJsonResponse(page, {
-              note: "use get_report_type to read the latest json schema before submitting data; latest_version is 0 when every version is retired.",
+            const { data: page, response } = await client.reportTypes
+              .list({
+                task_id: params.task_id,
+                ...(params.query !== undefined && { query: params.query }),
+                ...(params.limit !== undefined && { limit: params.limit }),
+                ...(params.offset !== undefined && { offset: params.offset }),
+              })
+              .withResponse();
+            const ranked = response.headers.get("x-ranked") === "true";
+            return jsonResponse({
+              items: page.getPaginatedItems(),
+              has_more: page.has_more,
+              next_offset: page.next_offset,
+              ranked,
+              note: `${ranked ? "this page is ordered most relevant first." : "this page is ordered by name (no query or ranking unavailable)."} each page is ranked separately; check ranked on each page and keep query when using next_offset. use manage_tasks action "get_report_type" with report_type to read the latest schema; latest_version is 0 when all versions are retired.`,
             });
           }
           case "get_report_type": {

@@ -93,14 +93,13 @@ describe("Kernel wallet payment methods", () => {
           "remove_payment_method",
         ],
       });
-      expect(wallets?.description).toContain("may return an empty wallet");
       expect(wallets?.description).toContain('"link_balance_setup"');
-      expect(wallets?.description).toContain("vaults:write plus vaults:use");
-      expect(wallets?.description).toContain(
-        'manage_vault_items action "get"',
-      );
+      expect(wallets?.inputSchema.properties?.payment_method_id).toMatchObject({
+        description: expect.stringContaining("vaults:write plus vaults:use"),
+      });
       expect(wallets?.inputSchema.properties?.enrollment).toMatchObject({
         enum: ["hosted", "server"],
+        description: expect.stringContaining("vaults:write plus vaults:use"),
       });
       expect(cards?.description).toContain(
         "payment_method_id may explicitly select a method",
@@ -162,7 +161,7 @@ describe("Kernel wallet payment methods", () => {
         "removal_pending refuses payments",
       );
       expect(result.guidance.join(" ")).toContain(
-        "unreadable stored card requires private support",
+        "unreadable stored card can refuse removal and requires private support",
       );
     } finally {
       await fixture.close();

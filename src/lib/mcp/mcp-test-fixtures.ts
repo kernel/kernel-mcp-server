@@ -24,6 +24,7 @@ export function testMcpDependencies(
 export async function connectTestMcp(
   register: RegisterCapabilities,
   kernelClient: unknown,
+  authInfo = projectScopedAuthInfo(),
 ) {
   const server = new McpServer({ name: "test", version: "0.0.0" });
   const tokens: string[] = [];
@@ -36,7 +37,7 @@ export async function connectTestMcp(
   clientTransport.send = (message, options) =>
     send(message, {
       ...options,
-      authInfo: projectScopedAuthInfo(),
+      authInfo,
     });
 
   await Promise.all([

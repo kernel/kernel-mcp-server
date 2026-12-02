@@ -1,4 +1,5 @@
 import { afterEach, describe, expect, test } from "bun:test";
+import { APIError } from "@onkernel/sdk";
 import { organizationWideAuthInfo } from "@/lib/mcp/auth-context.test-fixtures";
 import { connectTestMcp } from "@/lib/mcp/mcp-test-fixtures";
 import { registerAuthConnectionTools } from "./auth-connections";
@@ -86,6 +87,32 @@ describe("manage_auth_connections programmatic surface", () => {
     expect(schema?.selected_choice_id.safeParse("").success).toBe(false);
     expect(schema?.sign_in_option_id.safeParse("").success).toBe(false);
     expect(schema?.sso_provider).toBeDefined();
+  });
+
+  test("explains a conflict creating a managed-auth profile", async () => {
+    const { handler } = captureHandler();
+    kernelClientMock.factory = () => ({
+      auth: {
+        connections: {
+          create: async () => {
+            throw APIError.generate(
+              400,
+              { code: "conflict" },
+              undefined,
+              new Headers(),
+            );
+          },
+        },
+      },
+    });
+    await expect(
+      handler(
+        { action: "create", domain: "example.com", profile_name: "work" },
+        { authInfo: { token: "test-token" } },
+      ),
+    ).rejects.toThrow(
+      "storage configuration changed during creation; retry the same request",
+    );
   });
 
   test("publishes browser telemetry categories without JSON Schema references", async () => {

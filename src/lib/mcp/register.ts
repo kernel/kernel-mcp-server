@@ -7,6 +7,7 @@ import { registerKernelPrompts } from "@/lib/mcp/prompts";
 import { registerSkills } from "@/lib/mcp/skills";
 import { registerAPIKeyCapabilities } from "@/lib/mcp/tools/api-keys";
 import { registerAppCapabilities } from "@/lib/mcp/tools/apps";
+import { registerAuditLogTools } from "@/lib/mcp/tools/audit-logs";
 import { registerAuthConnectionTools } from "@/lib/mcp/tools/auth-connections";
 import { registerAuthLoginApp } from "@/lib/mcp/tools/auth-login-app";
 import { registerBrowserFileTools } from "@/lib/mcp/tools/browser-files";
@@ -29,6 +30,7 @@ import { registerReplayTools } from "@/lib/mcp/tools/replays";
 import { registerSearchTools } from "@/lib/mcp/tools/search";
 import { registerShellTool } from "@/lib/mcp/tools/shell";
 import { registerTaskCapabilities } from "@/lib/mcp/tools/tasks";
+import { registerTelemetryDestinationTools } from "@/lib/mcp/tools/telemetry-destinations";
 import { registerWebMcpTool } from "@/lib/mcp/tools/webmcp";
 import { registerVaultCapabilities } from "@/lib/mcp/tools/vaults";
 import { registerWorkloadIdentityCapabilities } from "@/lib/mcp/tools/workload-identity";
@@ -56,8 +58,10 @@ const mcpToolRegistrations = [
   ["browsers", registerBrowserCapabilities],
   ["projects", registerProjectCapabilities],
   ["api_keys", registerAPIKeyCapabilities],
+  ["audit_logs", registerAuditLogTools],
   ["workload_identity", registerWorkloadIdentityCapabilities],
   ["browser_pools", registerBrowserPoolCapabilities],
+  ["telemetry_destinations", registerTelemetryDestinationTools],
   ["config_registry", registerConfigRegistryTools],
   ["browser_curl", registerBrowserCurlTool],
   ["browser_files", registerBrowserFileTools],
@@ -113,8 +117,10 @@ const mcpToolsetRequirements: Record<
   browsers: ["browsers"],
   projects: ["projects"],
   api_keys: "never",
+  audit_logs: "never",
   workload_identity: "never",
   browser_pools: ["browser_pools"],
+  telemetry_destinations: ["browsers", "browser_pools", "auth_connections"],
   config_registry: ["config_registry"],
   browser_curl: ["browsers"],
   browser_files: ["browsers"],
@@ -152,6 +158,7 @@ const standaloneToolsetAliases: Partial<Record<string, McpToolset>> = {
   computer_action: "computer",
   search_docs: "docs",
   web_search: "search",
+  list_audit_logs: "audit_logs",
   execute_playwright_code: "playwright",
   manage_playwright_executors: "playwright",
   browser_repl: "repl",

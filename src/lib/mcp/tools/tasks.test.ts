@@ -39,9 +39,14 @@ describe("manage_tasks", () => {
         },
       },
       reportTypes: {
-        list: async (query: unknown) => {
+        list: (query: unknown) => {
           calls.push(["reportTypes.list", query]);
-          return page([{ type: "task.result", latest_version: 2 }]);
+          return {
+            withResponse: async () => ({
+              data: page([{ type: "task.result", latest_version: 2 }]),
+              response: new Response(),
+            }),
+          };
         },
         retrieve: async (type: string) => {
           calls.push(["reportTypes.retrieve", type]);
@@ -131,7 +136,12 @@ describe("manage_tasks", () => {
           offset: 0,
         },
       });
-      expect(toolResultJSON(reportTypes).note).toContain("get_report_type");
+      const reportTypesBody = toolResultJSON(reportTypes);
+      expect(reportTypesBody.ranked).toBe(false);
+      expect(reportTypesBody.note).toContain("ordered by name");
+      expect(reportTypesBody.note).toContain(
+        'manage_tasks action "get_report_type"',
+      );
       await client.callTool({
         name: "manage_tasks",
         arguments: {
@@ -238,6 +248,76 @@ describe("manage_tasks", () => {
     }
   });
 
+  test("forwards report-type search and exposes ranked status on each page", async () => {
+    const query = "document how a user signed in";
+    const calls: unknown[] = [];
+    const { client, close } = await connectTestMcp(registerTaskCapabilities, {
+      reportTypes: {
+        list: (params: { offset: number }) => {
+          calls.push(params);
+          return {
+            withResponse: async () => ({
+              data: {
+                getPaginatedItems: () => [{ type: "site.auth" }],
+                has_more: params.offset === 0,
+                next_offset: params.offset === 0 ? 1 : null,
+              },
+              response: new Response(null, {
+                headers: { "X-Ranked": String(params.offset === 0) },
+              }),
+            }),
+          };
+        },
+      },
+    });
+    try {
+      for (const offset of [0, 1]) {
+        const result = await client.callTool({
+          name: "manage_tasks",
+          arguments: {
+            action: "list_report_types",
+            task_id: "task_1",
+            query,
+            limit: 1,
+            offset,
+          },
+        });
+        expect(toolResultJSON(result)).toMatchObject({
+          ranked: offset === 0,
+          has_more: offset === 0,
+          next_offset: offset === 0 ? 1 : null,
+          items: [{ type: "site.auth" }],
+        });
+        expect(toolResultJSON(result).note).toContain(
+          "keep query when using next_offset",
+        );
+      }
+      for (const args of [
+        {
+          action: "list_report_types",
+          task_id: "task_1",
+          query: "x".repeat(1001),
+        },
+        { action: "list", query },
+      ]) {
+        expect(
+          (await client.callTool({ name: "manage_tasks", arguments: args }))
+            .isError,
+        ).toBe(true);
+      }
+      expect(calls).toEqual(
+        [0, 1].map((offset) => ({
+          task_id: "task_1",
+          query,
+          limit: 1,
+          offset,
+        })),
+      );
+    } finally {
+      await close();
+    }
+  });
+
   test("advertises API limits and non-destructive annotations", async () => {
     const { client, close } = await connectTestMcp(
       registerTaskCapabilities,
@@ -255,6 +335,11 @@ describe("manage_tasks", () => {
       });
       expect(tool?.description).toContain("list_report_types");
       expect(tool?.description).toContain("oldest first");
+      expect(tool?.inputSchema.properties?.query).toMatchObject({
+        type: "string",
+        maxLength: 1000,
+        description: expect.stringContaining("ranking is off when omitted"),
+      });
       expect(tool?.inputSchema.properties?.description).toMatchObject({
         minLength: 1,
         maxLength: 4096,

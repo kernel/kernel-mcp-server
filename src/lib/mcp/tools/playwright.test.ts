@@ -63,6 +63,50 @@ function playwrightClient({
 }
 
 describe("execute_playwright_code executors", () => {
+  test("forwards execution deadlines with SDK headroom and without retries", async () => {
+    const calls: unknown[] = [];
+    const { client, close } = await connectTestMcp(registerPlaywrightTool, {
+      browsers: {
+        playwright: {
+          execute: async (id: string, body: unknown, options: unknown) => {
+            calls.push([id, body, options]);
+            return { success: true };
+          },
+        },
+      },
+    });
+    try {
+      const tool = (await client.listTools()).tools.find(
+        ({ name }) => name === "execute_playwright_code",
+      );
+      expect(tool?.inputSchema.properties?.timeout_sec).toMatchObject({
+        minimum: 1,
+        maximum: 150,
+      });
+      for (const timeout_sec of [undefined, 1, 150, 0, 151]) {
+        const result = await client.callTool({
+          name: "execute_playwright_code",
+          arguments: {
+            code: "return 1",
+            session_id: "browser_1",
+            ...(timeout_sec !== undefined && { timeout_sec }),
+          },
+        });
+        expect(Boolean(result.isError)).toBe(
+          timeout_sec === 0 || timeout_sec === 151,
+        );
+      }
+      expect(calls).toEqual(
+        [60, 1, 150].map((timeout_sec) => [
+          "browser_1",
+          { code: "return 1", timeout_sec },
+          { timeout: 30_000 + timeout_sec * 1_000, maxRetries: 0 },
+        ]),
+      );
+    } finally {
+      await close();
+    }
+  });
   test("omits executor from the request when the agent did not name one", async () => {
     const executeCalls: ExecuteCall[] = [];
     const { client, close } = await connectTestMcp(

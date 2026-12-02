@@ -1,4 +1,5 @@
 import type { KernelClient } from "@/lib/mcp/kernel-client";
+import { authConnectionCreateStorageNote } from "@/lib/mcp/profile-storage";
 import type {
   LoginResponse,
   ManagedAuth,
@@ -472,6 +473,8 @@ export async function beginAuthLogin(
         },
       });
     } catch (error) {
+      const storageNote = authConnectionCreateStorageNote(error);
+      if (storageNote) throw new AuthLoginStartError(storageNote);
       const existingId = conflictExistingId(error);
       if (!existingId) throw error;
       connection = await client.auth.connections.retrieve(existingId);
