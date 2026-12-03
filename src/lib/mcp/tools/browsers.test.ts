@@ -1263,7 +1263,7 @@ describe("manage_browsers captcha solving and fingerprint overrides", () => {
       ).toMatchObject({
         type: "boolean",
         description: expect.stringContaining(
-          "only available on browsers launched in compatibility mode",
+          "available only on browsers launched with automatic captcha handling and on macos browsers",
         ),
       });
       const call = (action: string, params: Record<string, unknown>) =>
@@ -1548,7 +1548,13 @@ describe("manage_browsers host platform", () => {
       expect(platform?.description).toContain(
         "the reported browser os override changes only what a linux browser reports to sites",
       );
+      expect(platform?.description).toContain(
+        "active paid start-up or enterprise plan",
+      );
       expect(platform?.description).toContain("profile_id/profile_name");
+      expect(platform?.description).toContain(
+        "bandwidth, standby_idle_timeout_seconds",
+      );
       expect(platform?.description).toContain("platform_unavailable");
       expect(platform?.description).toContain("unsupported_configuration");
       expect(platform?.description).toContain("unsupported_fields");
@@ -1615,6 +1621,166 @@ describe("manage_browsers host platform", () => {
       expect(toolResultText(result)).toContain(
         "unsupported fields: headless, profile.",
       );
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("manage_browsers standby and bandwidth", () => {
+  test("advertises bounds, forwards partial bandwidth and standby settings, and preserves standby in results", async () => {
+    const writes: unknown[] = [];
+    const browser = { session_id: "brr_1", standby_idle_timeout_seconds: 300 };
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: {
+          create: async (params: unknown) => {
+            writes.push(params);
+            return browser;
+          },
+          update: async (id: string, params: unknown) => {
+            writes.push([id, params]);
+            return browser;
+          },
+          retrieve: async () => browser,
+          list: async () => ({ getPaginatedItems: () => [browser] }),
+        },
+      },
+    );
+
+    try {
+      const { tools } = await client.listTools();
+      expect(tools[0].inputSchema.properties).toMatchObject({
+        standby_idle_timeout_seconds: {
+          type: "integer",
+          minimum: 3,
+          maximum: 300,
+        },
+        bandwidth: {
+          type: "object",
+          additionalProperties: false,
+          minProperties: 1,
+          properties: {
+            download_mbps: { type: "integer", minimum: 1, maximum: 300 },
+            upload_mbps: { type: "integer", minimum: 1, maximum: 300 },
+          },
+        },
+      });
+      const call = async (args: Record<string, unknown>) =>
+        toolResultJSON(
+          await client.callTool({ name: "manage_browsers", arguments: args }),
+        );
+      const create = await call({
+        action: "create",
+        gpu: false,
+        standby_idle_timeout_seconds: 300,
+        bandwidth: { download_mbps: 1 },
+      });
+      const update = await call({
+        action: "update",
+        session_id: "brr_1",
+        bandwidth: { upload_mbps: 300 },
+      });
+      await call({
+        action: "update",
+        session_id: "brr_1",
+        standby_idle_timeout_seconds: 3,
+      });
+      await call({ action: "create" });
+
+      expect(writes).toEqual([
+        {
+          gpu: false,
+          standby_idle_timeout_seconds: 300,
+          bandwidth: { download_mbps: 1 },
+        },
+        ["brr_1", { bandwidth: { upload_mbps: 300 } }],
+        ["brr_1", { standby_idle_timeout_seconds: 3 }],
+        {},
+      ]);
+      expect(create.browser).toEqual(browser);
+      expect(update.browser).toEqual(browser);
+      expect(update.note).toContain("do not include bandwidth limits");
+      expect(await call({ action: "get", session_id: "brr_1" })).toEqual(
+        browser,
+      );
+      expect((await call({ action: "list" })).items).toEqual([browser]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("rejects malformed, out-of-range, and inapplicable settings before calling the SDK", async () => {
+    let calls = 0;
+    const record = async () => {
+      calls++;
+    };
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: { create: record, list: record, retrieve: record },
+      },
+    );
+    try {
+      for (const args of [
+        ...[0, 2, 301, 3.5].map((standby_idle_timeout_seconds) => ({
+          action: "create",
+          standby_idle_timeout_seconds,
+        })),
+        ...[
+          {},
+          { upload_mbps: 0 },
+          { download_mbps: 301 },
+          { upload_mbps: 1.5 },
+          { upload_mbps: 10, other: 5 },
+        ].map((bandwidth) => ({ action: "create", bandwidth })),
+        {
+          action: "get",
+          session_id: "brr_1",
+          bandwidth: { download_mbps: 10 },
+        },
+        { action: "list", standby_idle_timeout_seconds: 3 },
+      ]) {
+        const result = await client.callTool({
+          name: "manage_browsers",
+          arguments: args,
+        });
+        expect(result.isError).toBe(true);
+      }
+      expect(calls).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+
+  test("gives retry guidance when a live bandwidth change conflicts", async () => {
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: {
+          update: async () => {
+            throw APIError.generate(
+              409,
+              undefined,
+              "browser could not apply the change",
+              new Headers(),
+            );
+          },
+        },
+      },
+    );
+    try {
+      const result = await client.callTool({
+        name: "manage_browsers",
+        arguments: {
+          action: "update",
+          session_id: "brr_1",
+          bandwidth: { download_mbps: 50 },
+        },
+      });
+      expect(result.isError).toBe(true);
+      expect(toolResultText(result)).toContain("retry later");
     } finally {
       await close();
     }

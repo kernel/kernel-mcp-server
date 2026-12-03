@@ -116,9 +116,10 @@ describe("manage_apps invocation contract", () => {
                 captcha_solver: { enabled: true },
                 stealth: true,
                 fingerprint: { os: "linux" },
-                platform: { os: "macos" },
+                platform: { os: "linux" },
                 memory: "2GiB",
                 timeout_seconds: 600,
+                standby_idle_timeout_seconds: 20,
                 region: "us-east",
                 location: {
                   timezone: "America/New_York",
@@ -162,7 +163,8 @@ describe("manage_apps invocation contract", () => {
               "https://api.onkernel.com/browser/live/signed",
             captcha_solver: { enabled: true },
             fingerprint: { os: "linux" },
-            platform: { os: "macos" },
+            platform: { os: "linux" },
+            standby_idle_timeout_seconds: 20,
             leased_at: "2026-08-08T00:05:00Z",
             location: {
               timezone: "America/New_York",

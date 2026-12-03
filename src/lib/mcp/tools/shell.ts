@@ -33,13 +33,15 @@ export function registerShellTool(
     "exec_command",
     {
       description:
-        'execute a command synchronously inside a browser vm. returns stdout, stderr, and exit code. the command field is the executable; use args for its arguments. common uses: read files (command: "cat", args: ["/var/log/supervisord.log"]), list dirs (command: "ls", args: ["/var/log"]), check dns (command: "cat", args: ["/etc/resolv.conf"]), test connectivity (command: "curl", args: ["-I", "https://example.com"]).',
+        'execute a command synchronously inside a browser vm. returns stdout, stderr, and exit code. common uses: read files (command: "cat", args: ["/var/log/supervisord.log"]), list dirs (command: "ls", args: ["/var/log"]), check dns (command: "cat", args: ["/etc/resolv.conf"]), test connectivity (command: "curl", args: ["-I", "https://example.com"]).',
       inputSchema: z.object({
         ...projectSelectionInputSchema(),
         session_id: z.string().describe("browser session id or name."),
         command: z
           .string()
-          .describe("executable to run (e.g., 'cat', 'ls', 'curl')."),
+          .describe(
+            'executable path or name on `PATH`. not run through a shell; for shell syntax, set command to "/bin/sh" and args to ["-c", "<script>"].',
+          ),
         args: z
           .array(z.string())
           .describe("arguments to pass to the command.")
