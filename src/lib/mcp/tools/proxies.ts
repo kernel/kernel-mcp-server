@@ -111,7 +111,7 @@ export function registerProxyTools(
           .optional(),
         check_url: httpUrlSchema
           .describe(
-            "(check) optional http(s) url to test through the proxy instead of KERNEL's default check target.",
+            "(check) http(s) reachability target; omit to use KERNEL's default test urls. the proxy resolves hostnames; any literal ip must be public.",
           )
           .optional(),
         type: z
@@ -318,7 +318,14 @@ export function registerProxyTools(
               idOrName,
               params.check_url ? { url: params.check_url } : undefined,
             );
-            return jsonResponse(result);
+            return jsonResponse(
+              params.check_url === undefined
+                ? result
+                : {
+                    ...result,
+                    note: "checks with check_url do not update proxy health. successful isp checks indicate later browser sessions can reach the target from the same exit ip. residential and mobile checks verify credentials and connectivity, not the next session's exit ip or reachability to the target.",
+                  },
+            );
           }
           case "delete": {
             if (!idOrName)

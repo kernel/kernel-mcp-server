@@ -403,6 +403,8 @@ export function registerAppCapabilities(
                 session_id: browser.session_id,
                 browser_live_view_url: browser.browser_live_view_url,
                 captcha_solver: browser.captcha_solver,
+                standby_idle_timeout_seconds:
+                  browser.standby_idle_timeout_seconds,
                 ...(browser.fingerprint !== undefined && {
                   fingerprint: browser.fingerprint,
                 }),

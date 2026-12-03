@@ -5,6 +5,7 @@ import {
   browserExtensionsSchema,
   buildBrowserCreateConfig,
   buildBrowserSharedConfig,
+  standbyIdleTimeoutSchema,
   type BrowserConfigResult,
   type BrowserCreateConfigParams,
 } from "@/lib/mcp/browser-config";
@@ -63,6 +64,7 @@ type PoolConfigParams = Omit<
   captcha_solver?: BrowserPoolCreateParams["captcha_solver"];
   stealth?: boolean;
   timeout_seconds?: number;
+  standby_idle_timeout_seconds?: number;
   proxy?: BrowserPoolCreateParams["proxy"];
   proxy_id?: string;
   fill_rate_per_minute?: number;
@@ -142,6 +144,9 @@ function buildPoolCreateParams(
       ...(params.stealth !== undefined && { stealth: params.stealth }),
       ...(params.timeout_seconds !== undefined && {
         timeout_seconds: params.timeout_seconds,
+      }),
+      ...(params.standby_idle_timeout_seconds !== undefined && {
+        standby_idle_timeout_seconds: params.standby_idle_timeout_seconds,
       }),
       ...(params.proxy !== undefined && { proxy: params.proxy }),
       ...(params.proxy_id && { proxy_id: params.proxy_id }),
@@ -231,6 +236,9 @@ function buildPoolUpdateParams(
       ...(params.timeout_seconds !== undefined && {
         timeout_seconds: params.timeout_seconds,
       }),
+      ...(params.standby_idle_timeout_seconds !== undefined && {
+        standby_idle_timeout_seconds: params.standby_idle_timeout_seconds,
+      }),
       ...(params.proxy !== undefined && { proxy: params.proxy }),
       ...(params.proxy_id !== undefined && { proxy_id: params.proxy_id }),
       ...(params.fill_rate_per_minute !== undefined && {
@@ -282,6 +290,7 @@ function summarizeBrowserPool(pool: BrowserPool) {
       kiosk_mode: config.kiosk_mode,
       memory: config.memory,
       timeout_seconds: config.timeout_seconds,
+      standby_idle_timeout_seconds: config.standby_idle_timeout_seconds,
       fill_rate_per_minute: config.fill_rate_per_minute,
       refresh_on_profile_update: config.refresh_on_profile_update,
       start_replay: config.start_replay,
@@ -318,6 +327,7 @@ function summarizeAcquiredBrowser(browser: BrowserPoolAcquireResponse) {
     fingerprint: browser.fingerprint,
     platform: browser.platform,
     timeout_seconds: browser.timeout_seconds,
+    standby_idle_timeout_seconds: browser.standby_idle_timeout_seconds,
     memory: browser.memory,
     location: browser.location,
     pool: browser.pool,
@@ -434,6 +444,11 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
         timeout_seconds: browserPoolTimeoutSchema
           .describe(
             "(create, update) idle timeout for acquired browsers. default 600.",
+          )
+          .optional(),
+        standby_idle_timeout_seconds: standbyIdleTimeoutSchema
+          .describe(
+            '(create, update) seconds from the last connection closing to standby for newly acquired browsers (3-300). idle and released browsers use the platform default. (create) omit for that default. (update) omit to keep the pool setting. for a current lease override, use manage_browsers action "update" with session_id and standby_idle_timeout_seconds.',
           )
           .optional(),
         profile_name: z
@@ -638,6 +653,15 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
       );
 
       try {
+        if (
+          params.standby_idle_timeout_seconds !== undefined &&
+          params.action !== "create" &&
+          params.action !== "update"
+        ) {
+          return errorResponse(
+            "error: standby_idle_timeout_seconds applies only to create and update.",
+          );
+        }
         if (params.proxy !== undefined) {
           if (params.action !== "create" && params.action !== "update") {
             return errorResponse(

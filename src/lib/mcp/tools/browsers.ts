@@ -6,6 +6,7 @@ import {
   browserExtensionsSchema,
   buildBrowserCreateConfig,
   buildBrowserUpdateConfig,
+  standbyIdleTimeoutSchema,
   type BrowserConfigResult,
 } from "@/lib/mcp/browser-config";
 import {
@@ -265,6 +266,8 @@ const maxRawTelemetryEvents = 5;
 const maxRawTelemetryResponseBytes = 1024 * 1024;
 const saveProfileTimeoutMs = 190_000;
 const controlLiveViewDefaultTtlSeconds = 86_400;
+const browserBandwidthNote =
+  "browser responses do not include bandwidth limits.";
 const saveProfileNote =
   "the browser restarted: reconnect cdp and playwright clients, start a new webdriver session, and expect restored tabs to have reloaded without in-memory page state. caches, service worker storage, and google drive indexeddb data are omitted from the saved profile but remain in the running browser. a successful save restarts timeout_seconds. browsers already using this profile keep their in-memory state; pools with refresh_on_profile_update replace idle sessions from the new snapshot, and other browsers use it when they next load the profile. among overlapping save_profile calls to the same profile, the most recently started wins even if an earlier call finishes later; an automatic session-end save with save_profile_changes is ordered against them by finish time.";
 function saveProfileErrorNote(error: unknown) {
@@ -647,7 +650,7 @@ export function registerBrowserCapabilities(
             })
             .strict()
             .describe(
-              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what a linux browser reports to sites. macos is headful and us-east-only; platform_unavailable means no macos capacity is configured. headless=true, memory, gpu, video_memory, profile_id/profile_name, reported browser settings, or another region returns unsupported_configuration with unsupported_fields. locale and timezone overrides do not change placement.",
+              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what a linux browser reports to sites. macos requires an active paid start-up or enterprise plan, runs headful in us-east only, and can fail with platform_unavailable if no capacity is configured. headless=true, memory, gpu, video_memory, profile_id/profile_name, reported browser settings, bandwidth, standby_idle_timeout_seconds, or another region returns unsupported_configuration with unsupported_fields. locale and timezone overrides do not change placement.",
             )
             .optional(),
           headless: z
@@ -681,7 +684,7 @@ export function registerBrowserCapabilities(
           captcha_solver_enabled: z
             .boolean()
             .describe(
-              "(update) turn automatic captcha handling on or off immediately, without restarting or interrupting the page. only available on browsers launched in compatibility mode. omit to leave unchanged.",
+              "(update) toggle automatic captcha handling immediately, without restarting or interrupting the page. available only on browsers launched with automatic captcha handling and on macos browsers. omit to leave unchanged.",
             )
             .optional(),
           stealth: z
@@ -703,6 +706,11 @@ export function registerBrowserCapabilities(
             .max(259200)
             .describe(
               "(create) inactivity timeout in seconds (max 259200 = 72h). default 60.",
+            )
+            .optional(),
+          standby_idle_timeout_seconds: standbyIdleTimeoutSchema
+            .describe(
+              "(create, update) seconds after the last cdp, webdriver, or live-view connection closes before standby (3-300). shorter waits reduce billed idle time for bursty workloads; longer waits keep the browser awake between connections. unsupported on gpu and macos browsers. (create) omit for the platform default. (update) omit to keep the current value; a pooled browser resets to the platform default on release.",
             )
             .optional(),
           start_replay: z
@@ -776,6 +784,37 @@ export function registerBrowserCapabilities(
             })
             .describe(
               "(create, update) network settings for the browser session. update can only change allowed_hosts.",
+            )
+            .optional(),
+          bandwidth: z
+            .strictObject({
+              download_mbps: z
+                .number()
+                .int()
+                .min(1)
+                .max(300)
+                .describe(
+                  "download limit from the internet to the browser, in mbps.",
+                )
+                .optional(),
+              upload_mbps: z
+                .number()
+                .int()
+                .min(1)
+                .max(300)
+                .describe(
+                  "upload limit from the browser to the internet, in mbps.",
+                )
+                .optional(),
+            })
+            .refine(
+              ({ download_mbps, upload_mbps }) =>
+                download_mbps !== undefined || upload_mbps !== undefined,
+              "bandwidth requires download_mbps or upload_mbps.",
+            )
+            .meta({ minProperties: 1 })
+            .describe(
+              "(create, update) set one or both network limits (1-300 mbps each). omit a direction to leave it unchanged; 300 restores its default. unsupported on macos. (create) omit bandwidth for default limits. (update) omit bandwidth to keep current limits; unsupported on pool browsers.",
             )
             .optional(),
           disable_default_proxy: z
@@ -994,6 +1033,18 @@ export function registerBrowserCapabilities(
             "error: platform is creation-only; use a new browser to change the host operating system.",
           );
         }
+        if (params.action !== "create" && params.action !== "update") {
+          if (params.bandwidth !== undefined) {
+            return errorResponse(
+              "error: bandwidth applies only to create and update.",
+            );
+          }
+          if (params.standby_idle_timeout_seconds !== undefined) {
+            return errorResponse(
+              "error: standby_idle_timeout_seconds applies only to create and update.",
+            );
+          }
+        }
         if (params.action !== "get" && params.include_cost !== undefined) {
           return errorResponse("error: include_cost applies only to get.");
         }
@@ -1120,6 +1171,11 @@ export function registerBrowserCapabilities(
               createParams.region = params.region;
             if (params.timeout_seconds !== undefined)
               createParams.timeout_seconds = params.timeout_seconds;
+            if (params.standby_idle_timeout_seconds !== undefined)
+              createParams.standby_idle_timeout_seconds =
+                params.standby_idle_timeout_seconds;
+            if (params.bandwidth !== undefined)
+              createParams.bandwidth = params.bandwidth;
             if (params.start_replay !== undefined)
               createParams.start_replay = params.start_replay;
             if (params.kiosk_mode !== undefined)
@@ -1187,6 +1243,9 @@ export function registerBrowserCapabilities(
             return jsonResponse({
               browser,
               ...(videoMemoryWarning && { warning: videoMemoryWarning }),
+              ...(params.bandwidth !== undefined && {
+                note: browserBandwidthNote,
+              }),
               next_actions: browserSessionNextActions(browser.session_id),
               ...(sshPortForwarding && {
                 ssh_port_forwarding: sshPortForwarding,
@@ -1208,6 +1267,11 @@ export function registerBrowserCapabilities(
               );
             }
             const updateParams: BrowserUpdateParams = {};
+            if (params.standby_idle_timeout_seconds !== undefined)
+              updateParams.standby_idle_timeout_seconds =
+                params.standby_idle_timeout_seconds;
+            if (params.bandwidth !== undefined)
+              updateParams.bandwidth = params.bandwidth;
             if (params.captcha_solver_enabled !== undefined) {
               updateParams.captcha_solver_enabled =
                 params.captcha_solver_enabled;
@@ -1264,6 +1328,9 @@ export function registerBrowserCapabilities(
               return errorResponse("failed to update browser session");
             return jsonResponse({
               browser,
+              ...(params.bandwidth !== undefined && {
+                note: browserBandwidthNote,
+              }),
               next_actions: browserSessionNextActions(browser.session_id),
             });
           }
@@ -1429,6 +1496,12 @@ export function registerBrowserCapabilities(
             ? profileLoadErrorNote(error)
             : undefined,
           browserUnsupportedFieldsNote(error),
+          params.action === "update" &&
+          params.bandwidth !== undefined &&
+          error instanceof APIError &&
+          error.status === 409
+            ? "if the browser could not apply the bandwidth change right now, retry later."
+            : undefined,
         ]
           .filter((value): value is string => value !== undefined)
           .join(" ");

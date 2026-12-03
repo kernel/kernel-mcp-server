@@ -187,6 +187,32 @@ test("the shell tool advertises the deadline bounds it enforces", async () => {
   }
 });
 
+test("exec_command documents explicit shell invocation and forwards command and args separately", async () => {
+  const calls: Call[] = [];
+  const { client, close } = await connectTestMcp(
+    registerShellTool,
+    shellClient(calls),
+  );
+  try {
+    const { tools } = await client.listTools();
+    expect(tools[0].inputSchema.properties?.command).toMatchObject({
+      description: expect.stringContaining(
+        'not run through a shell; for shell syntax, set command to "/bin/sh" and args to ["-c", "<script>"]',
+      ),
+    });
+    const command = "/bin/sh";
+    const args = ["-c", "printf hello"];
+    await client.callTool({
+      name: "exec_command",
+      arguments: { session_id: "ses_1", command, args },
+    });
+    expect(calls).toHaveLength(1);
+    expect(calls[0].body).toMatchObject({ command, args });
+  } finally {
+    await close();
+  }
+});
+
 test("a failed playwright execution does not report itself as a success", async () => {
   const { client, close } = await connectTestMcp(
     registerPlaywrightTool,
