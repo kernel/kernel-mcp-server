@@ -448,7 +448,7 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           .optional(),
         standby_idle_timeout_seconds: standbyIdleTimeoutSchema
           .describe(
-            '(create, update) seconds from the last connection closing to standby for newly acquired browsers (3-300). idle and released browsers use the platform default. (create) omit for that default. (update) omit to keep the pool setting. for a current lease override, use manage_browsers action "update" with session_id and standby_idle_timeout_seconds.',
+            '(create, update) seconds from the last connection closing to standby for newly acquired browsers (10-300). idle and released browsers use the platform default. (create) omit for that default. (update) omit to keep the pool setting. for a current lease override, use manage_browsers action "update" with session_id and standby_idle_timeout_seconds.',
           )
           .optional(),
         profile_name: z

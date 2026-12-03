@@ -710,7 +710,7 @@ export function registerBrowserCapabilities(
             .optional(),
           standby_idle_timeout_seconds: standbyIdleTimeoutSchema
             .describe(
-              "(create, update) seconds after the last cdp, webdriver, or live-view connection closes before standby (3-300). shorter waits reduce billed idle time for bursty workloads; longer waits keep the browser awake between connections. unsupported on gpu and macos browsers. (create) omit for the platform default. (update) omit to keep the current value; a pooled browser resets to the platform default on release.",
+              "(create, update) seconds after the last cdp, webdriver, or live-view connection closes before standby (10-300). shorter waits reduce billed idle time for bursty workloads; longer waits keep the browser awake between connections. unsupported on gpu and macos browsers. (create) omit for the platform default. (update) omit to keep the current value; a pooled browser resets to the platform default on release.",
             )
             .optional(),
           start_replay: z
