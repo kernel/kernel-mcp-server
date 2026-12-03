@@ -1654,7 +1654,7 @@ describe("manage_browsers standby and bandwidth", () => {
       expect(tools[0].inputSchema.properties).toMatchObject({
         standby_idle_timeout_seconds: {
           type: "integer",
-          minimum: 3,
+          minimum: 10,
           maximum: 300,
         },
         bandwidth: {
@@ -1685,7 +1685,7 @@ describe("manage_browsers standby and bandwidth", () => {
       await call({
         action: "update",
         session_id: "brr_1",
-        standby_idle_timeout_seconds: 3,
+        standby_idle_timeout_seconds: 10,
       });
       await call({ action: "create" });
 
@@ -1696,7 +1696,7 @@ describe("manage_browsers standby and bandwidth", () => {
           bandwidth: { download_mbps: 1 },
         },
         ["brr_1", { bandwidth: { upload_mbps: 300 } }],
-        ["brr_1", { standby_idle_timeout_seconds: 3 }],
+        ["brr_1", { standby_idle_timeout_seconds: 10 }],
         {},
       ]);
       expect(create.browser).toEqual(browser);
@@ -1724,7 +1724,7 @@ describe("manage_browsers standby and bandwidth", () => {
     );
     try {
       for (const args of [
-        ...[0, 2, 301, 3.5].map((standby_idle_timeout_seconds) => ({
+        ...[0, 9, 301, 10.5].map((standby_idle_timeout_seconds) => ({
           action: "create",
           standby_idle_timeout_seconds,
         })),
@@ -1740,7 +1740,7 @@ describe("manage_browsers standby and bandwidth", () => {
           session_id: "brr_1",
           bandwidth: { download_mbps: 10 },
         },
-        { action: "list", standby_idle_timeout_seconds: 3 },
+        { action: "list", standby_idle_timeout_seconds: 10 },
       ]) {
         const result = await client.callTool({
           name: "manage_browsers",

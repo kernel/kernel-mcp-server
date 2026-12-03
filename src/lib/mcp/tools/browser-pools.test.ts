@@ -91,12 +91,12 @@ describe("browser-pool contract parity", () => {
     expect(schema.timeout_seconds.safeParse(9).success).toBe(false);
     expect(schema.timeout_seconds.safeParse(259201).success).toBe(false);
     expect(schema.timeout_seconds.safeParse(10.5).success).toBe(false);
-    for (const value of [3, 300]) {
+    for (const value of [10, 300]) {
       expect(schema.standby_idle_timeout_seconds.safeParse(value).success).toBe(
         true,
       );
     }
-    for (const value of [0, 2, 3.5, 301]) {
+    for (const value of [0, 9, 10.5, 301]) {
       expect(schema.standby_idle_timeout_seconds.safeParse(value).success).toBe(
         false,
       );
@@ -410,7 +410,7 @@ describe("browser-pool contract parity", () => {
         memory: "4GiB",
         region: "ap-southeast",
         fill_rate_per_minute: 0,
-        standby_idle_timeout_seconds: 3,
+        standby_idle_timeout_seconds: 10,
         refresh_on_profile_update: false,
         start_replay: false,
         extensions: [{ id: "ext_1" }, { name: "second-extension" }],
@@ -448,7 +448,7 @@ describe("browser-pool contract parity", () => {
         memory: "4GiB",
         region: "ap-southeast",
         fill_rate_per_minute: 0,
-        standby_idle_timeout_seconds: 3,
+        standby_idle_timeout_seconds: 10,
         refresh_on_profile_update: false,
         start_replay: false,
         extensions: [{ id: "ext_1" }, { name: "second-extension" }],

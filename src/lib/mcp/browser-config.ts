@@ -30,7 +30,7 @@ export const browserExtensionSchema = z
 
 export const browserExtensionsSchema = z.array(browserExtensionSchema);
 
-export const standbyIdleTimeoutSchema = z.number().int().min(3).max(300);
+export const standbyIdleTimeoutSchema = z.number().int().min(10).max(300);
 
 export const browserCaptchaSolverSchema = z
   .object({
