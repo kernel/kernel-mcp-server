@@ -92,13 +92,19 @@ export async function nativeIssuer({
       (resources.length === 1 && resources[0] !== config.apiAudience)
     )
       return error("invalid_target");
+    // The MCP resource or a consented-access site resource on its origin.
     const verified = await jwtVerify(
       form.get("subject_token")!,
       async () => publicKey,
-      { issuer: config.issuer, audience: config.audience },
+      { issuer: config.issuer },
     ).catch(() => null);
     const parent = verified?.payload as Record<string, unknown> | undefined;
-    if (!parent || parent.act || parent.parent_jti)
+    const audience = [parent?.aud].flat()[0];
+    const mcpResource =
+      audience === config.audience ||
+      (typeof audience === "string" &&
+        audience.startsWith(`${config.origin}/sites/`));
+    if (!parent || !mcpResource || parent.act || parent.parent_jti)
       return error("invalid_grant");
     if (revoked.has(String(parent.jti))) return error("invalid_grant");
     const granted = String(parent.scope).split(" ");

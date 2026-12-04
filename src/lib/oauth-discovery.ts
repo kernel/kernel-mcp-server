@@ -18,8 +18,22 @@ const KERNEL_DEPLOYMENTS: Record<
   },
 };
 
-export const OAUTH_RESOURCE_METADATA_PATH =
-  "/.well-known/oauth-protected-resource/mcp";
+const RESOURCE_METADATA_PREFIX = "/.well-known/oauth-protected-resource";
+export const OAUTH_RESOURCE_METADATA_PATH = `${RESOURCE_METADATA_PREFIX}/mcp`;
+
+// A consented-access site is a lowercase DNS name with at least two labels,
+// such as purelymail.com. Each site is its own protected resource at
+// /sites/<site>, so a token issued for one site is never accepted by another.
+const SITE_PATTERN =
+  /^(?=.{1,253}$)(?:[a-z0-9](?:[a-z0-9-]{0,61}[a-z0-9])?\.)+[a-z](?:[a-z0-9-]{0,61}[a-z0-9])?$/;
+
+export function isConsentedSite(site: string): boolean {
+  return SITE_PATTERN.test(site);
+}
+
+export function siteResourcePath(site: string): string {
+  return `/sites/${site}`;
+}
 
 export function oauthRequestOrigin(request: Request): string {
   const url = new URL(request.url);
@@ -45,19 +59,23 @@ export function kernelDeployment(
   return KERNEL_DEPLOYMENTS[origin];
 }
 
-export function oauthResourceMetadataUrl(request: Request): string {
-  return `${oauthRequestOrigin(request)}${OAUTH_RESOURCE_METADATA_PATH}`;
+export function oauthResourceMetadataUrl(
+  request: Request,
+  resourcePath = "/mcp",
+): string {
+  return `${oauthRequestOrigin(request)}${RESOURCE_METADATA_PREFIX}${resourcePath}`;
 }
 
 export function oauthResourceMetadata(
   request: Request,
+  resourcePath = "/mcp",
 ): Record<string, unknown> {
   const origin = oauthRequestOrigin(request);
   const authorizationServer =
     kernelDeployment(origin)?.authorizationServer ?? origin;
 
   return {
-    resource: `${origin}/mcp`,
+    resource: `${origin}${resourcePath}`,
     authorization_servers: [authorizationServer],
     authorization_endpoint: `${authorizationServer}/authorize`,
     token_endpoint: `${authorizationServer}/token`,

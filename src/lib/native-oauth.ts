@@ -540,10 +540,11 @@ const pendingExchanges = new Map<string, Promise<NativeCredential>>();
 
 async function exchangedCredential(
   token: string,
+  audience: string,
   parent: AccessClaims,
   config: NativeOAuthConfig,
 ): Promise<NativeCredential> {
-  const cacheIdentity = [config.issuer, config.audience, token].join("\0");
+  const cacheIdentity = [config.issuer, audience, token].join("\0");
   const cached = await cachedExchange(token, cacheIdentity, parent, config);
   if (cached) return cached;
 
@@ -580,17 +581,21 @@ async function exchangedCredential(
 // verified locally before any cached exchange is used, and its exchanged
 // API-audience token is what the request carries onward. Without native
 // configuration every native token is rejected like any untrusted token.
+// resourcePath names the protected resource on this server's origin that the
+// token's sole audience must be: /mcp, or /sites/<site> for consented access.
 export async function authenticateNativeOAuth(
   token: string,
+  resourcePath = "/mcp",
 ): Promise<NativeOAuthResult> {
   try {
     const config = nativeOAuthConfig();
     if (!config) throw rejected("native OAuth is not configured");
     if (token.length > MAX_TOKEN_BYTES)
       throw rejected("native access token too large");
+    const audience = `${new URL(config.audience).origin}${resourcePath}`;
     const parent = await verifyAccessToken(
       token,
-      config.audience,
+      audience,
       ACCESS_TOKEN_LIFETIME_SECONDS,
       config,
     );
@@ -599,7 +604,7 @@ export async function authenticateNativeOAuth(
       throw rejected("native access token is already exchanged");
     return {
       status: "ok",
-      credential: await exchangedCredential(token, parent, config),
+      credential: await exchangedCredential(token, audience, parent, config),
     };
   } catch (error) {
     if (!(error instanceof NativeOAuthError)) throw error;

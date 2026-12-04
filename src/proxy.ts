@@ -6,6 +6,8 @@ const isPublicRoute = createRouteMatcher([
   "/(.well-known)(.*)",
   // The MCP route validates bearer tokens and returns OAuth discovery challenges.
   "/mcp",
+  // Consented-access endpoints validate per-site bearer tokens the same way.
+  "/sites/(.*)",
   "/register",
   "/authorize",
   "/oauth-consent",
