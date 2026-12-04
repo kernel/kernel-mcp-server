@@ -88,6 +88,68 @@ describe("manage_projects", () => {
     }
   });
 
+  test("returns concurrent browser usage for both project limit actions", async () => {
+    const calls: unknown[] = [];
+    const { client, close } = await connectTestMcp(
+      registerProjectCapabilities,
+      {
+        projects: {
+          limits: {
+            retrieve: async (idOrName: string) => {
+              calls.push(["get", idOrName]);
+              return {
+                max_concurrent_sessions: 12,
+                concurrent_sessions_used: 4,
+              };
+            },
+            update: async (idOrName: string, params: unknown) => {
+              calls.push(["update", idOrName, params]);
+              return {
+                max_concurrent_sessions: null,
+                concurrent_sessions_used: 0,
+              };
+            },
+          },
+        },
+      },
+    );
+    try {
+      const project = "proj_test";
+      const got = await client.callTool({
+        name: "manage_projects",
+        arguments: { action: "get_limits", project },
+      });
+      const updated = await client.callTool({
+        name: "manage_projects",
+        arguments: {
+          action: "update_limits",
+          project,
+          max_concurrent_sessions: 0,
+        },
+      });
+      expect(toolResultJSON(got)).toMatchObject({
+        max_concurrent_sessions: 12,
+        concurrent_sessions_used: 4,
+        note: expect.stringContaining(
+          "on-demand browsers and pool reservations",
+        ),
+      });
+      expect(toolResultJSON(updated)).toMatchObject({
+        max_concurrent_sessions: null,
+        concurrent_sessions_used: 0,
+        note: expect.stringContaining(
+          'default_project_max_concurrent_sessions from manage_projects action "get_org_limits"',
+        ),
+      });
+      expect(calls).toEqual([
+        ["get", project],
+        ["update", project, { max_concurrent_sessions: 0 }],
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
   test("does not mutate organization limits from a project connection", async () => {
     const { client, close } = await connectTestMcp(
       registerProjectCapabilities,

@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { APIError } from "@onkernel/sdk";
 import { z } from "zod";
 import {
   defaultMcpDependencies,
@@ -10,6 +11,7 @@ import {
   projectSelectionInputSchema,
 } from "@/lib/mcp/project-selection";
 import {
+  apiErrorCode,
   errorResponse,
   jsonResponse,
   paginatedJsonResponse,
@@ -44,8 +46,68 @@ const reportDataSchema = z
     "report_data must encode to at most 16 kb of json.",
   );
 
+const MAX_REPORT_QUERY_RANGE_MS = 30 * 24 * 60 * 60 * 1000;
+const reportQueryDateTime = z.iso.datetime({ offset: true });
+const queryDateTimeSchema = () =>
+  z
+    .string()
+    .refine(
+      (value) => reportQueryDateTime.safeParse(value).success,
+      "use an rfc3339 date-time with a timezone.",
+    )
+    .meta({ format: "date-time" });
+
+const reportAggregateSchema = z
+  .strictObject({
+    operation: z
+      .enum(["count", "count_distinct", "sum", "avg"])
+      .describe(
+        "count counts reports; count_distinct counts unique task ids. sum and avg skip reports missing the numeric field.",
+      ),
+    field: z
+      .string()
+      .min(1)
+      .describe(
+        "optional id for count; task_id for count_distinct; numeric data field for sum and avg.",
+      )
+      .optional(),
+  })
+  .refine(
+    ({ operation, field }) => {
+      if (operation === "count") return field === undefined || field === "id";
+      if (operation === "count_distinct") return field === "task_id";
+      return field !== undefined;
+    },
+    {
+      path: ["field"],
+      message:
+        "use id or omit field for count, task_id for count_distinct, or a numeric data field for sum and avg.",
+    },
+  );
+
+const reportQueryTaskFilterSchema = z.strictObject({
+  browser_ids: z
+    .array(z.string().min(1))
+    .max(100)
+    .describe("only tasks linked to any of these browser ids.")
+    .optional(),
+  metadata: z
+    .record(z.string(), z.string())
+    .refine((value) => Object.keys(value).length <= 20, "at most 20 keys.")
+    .meta({ maxProperties: 20 })
+    .describe("exact matches on task metadata.")
+    .optional(),
+  started_after: queryDateTimeSchema()
+    .describe("inclusive task start bound.")
+    .optional(),
+  started_before: queryDateTimeSchema()
+    .describe("exclusive task start bound.")
+    .optional(),
+});
+
 type TaskCreateParams = Parameters<KernelClient["tasks"]["create"]>[0];
 type ReportCreateParams = Parameters<KernelClient["reports"]["create"]>[0];
+type ReportQueryParams = Parameters<KernelClient["reports"]["query"]>[0];
 
 export function registerTaskCapabilities(
   server: McpServer,
@@ -55,7 +117,7 @@ export function registerTaskCapabilities(
     "manage_tasks",
     {
       description:
-        'manage agent tasks (only browser links can be added) and immutable typed reports. "create" defines a task; "list" returns project tasks newest first; "get" reads one and its linked browsers; "link_browsers" safely adds links. discover schemas with "list_report_types", "get_report_type", or "get_report_type_version"; use "submit_report", "list_reports" (oldest first), or "get_report" for reports. automatic sdk retries are idempotent; repeating the tool call is a new create or submission.',
+        'manage agent tasks (only browser links can be added) and immutable typed reports. "create" defines a task; "list" returns project tasks newest first; "get" reads one and its linked browsers; "link_browsers" safely adds links. discover schemas with "list_report_types", "get_report_type", or "get_report_type_version"; use "submit_report", "list_reports" (oldest first), or "get_report" for reports. "query_reports" aggregates one report type across tasks. automatic sdk retries are idempotent; repeating the tool call is a new create or submission.',
       inputSchema: z.object({
         ...projectSelectionInputSchema(),
         action: z
@@ -70,8 +132,9 @@ export function registerTaskCapabilities(
             "submit_report",
             "list_reports",
             "get_report",
+            "query_reports",
           ])
-          .describe("operation to perform."),
+          .describe("query_reports requires project-wide tasks:read."),
         task_id: z
           .string()
           .min(1)
@@ -138,7 +201,7 @@ export function registerTaskCapabilities(
           .string()
           .min(1)
           .describe(
-            "(get_report_type, get_report_type_version, submit_report) report type name, such as task.result; submit names are at most 128 characters. get_report_type returns every version and the latest draft 2020-12 schema, or null when all versions are retired. (list_reports) exact type filter.",
+            "(get_report_type, get_report_type_version, submit_report, query_reports) report type, e.g. task.result; max 128 chars for submit_report and query_reports. get_report_type returns every version and the latest draft 2020-12 schema, or null when all versions are retired. (list_reports) exact type filter.",
           )
           .optional(),
         report_type_version: z
@@ -159,7 +222,7 @@ export function registerTaskCapabilities(
           .int()
           .min(1)
           .describe(
-            "(submit_report) schema version to validate against. defaults to the latest non-retired version, which the response returns.",
+            "(submit_report) schema version to validate against. defaults to the latest non-retired version, which the response returns. (query_reports) check fields and match reports against this version; defaults to latest.",
           )
           .optional(),
         occurred_at: z
@@ -167,6 +230,48 @@ export function registerTaskCapabilities(
           .datetime({ offset: true })
           .describe(
             "(submit_report) when the reported event happened. defaults to submission; no more than 5 minutes in the future or 30 days in the past.",
+          )
+          .optional(),
+        group_by: z
+          .array(z.string().regex(/^data(\.[A-Za-z0-9_]+)+$/))
+          .min(1)
+          .max(3)
+          .describe(
+            "(query_reports) required data paths, e.g. data.result. enums, numbers, booleans and strings up to 255 chars.",
+          )
+          .optional(),
+        aggregate: reportAggregateSchema
+          .describe("(query_reports) required calculation for each group.")
+          .optional(),
+        filters: z
+          .record(z.string(), z.union([z.string(), z.number(), z.boolean()]))
+          .refine(
+            (value) => Object.keys(value).length <= 10,
+            "at most 10 keys.",
+          )
+          .meta({ maxProperties: 10 })
+          .describe(
+            "(query_reports) exact matches by data path. missing fields do not match.",
+          )
+          .optional(),
+        task_filter: reportQueryTaskFilterSchema
+          .describe("(query_reports) tasks must match every filter.")
+          .optional(),
+        occurred_after: queryDateTimeSchema()
+          .describe("(query_reports) required inclusive occurrence start.")
+          .optional(),
+        occurred_before: queryDateTimeSchema()
+          .describe(
+            "(query_reports) required exclusive end; at most 30 days after occurred_after.",
+          )
+          .optional(),
+        group_limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000)
+          .describe(
+            "(query_reports) max groups, highest value first; 1-1000, default 100.",
           )
           .optional(),
         limit: paginationParams.limit.describe(
@@ -450,9 +555,84 @@ export function registerTaskCapabilities(
               await client.reports.retrieve(params.report_id),
             );
           }
+          case "query_reports": {
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+              "project",
+              "project_id",
+              "report_type",
+              "schema_version",
+              "group_by",
+              "aggregate",
+              "filters",
+              "task_filter",
+              "occurred_after",
+              "occurred_before",
+              "group_limit",
+            ]);
+            if (unused) return unused;
+            const {
+              report_type,
+              schema_version,
+              group_by,
+              aggregate,
+              filters,
+              task_filter,
+              occurred_after,
+              occurred_before,
+              group_limit,
+            } = params;
+            if (
+              !report_type ||
+              !group_by ||
+              !aggregate ||
+              !occurred_after ||
+              !occurred_before
+            ) {
+              return errorResponse(
+                "error: report_type, group_by, aggregate, occurred_after, and occurred_before are required for query_reports.",
+              );
+            }
+            if (report_type.length > 128) {
+              return errorResponse(
+                "error: report_type must be at most 128 characters for query_reports.",
+              );
+            }
+            const range =
+              Date.parse(occurred_before) - Date.parse(occurred_after);
+            if (range < 0 || range > MAX_REPORT_QUERY_RANGE_MS) {
+              return errorResponse(
+                "error: occurred_before must be at or after occurred_after, at most 30 days later.",
+              );
+            }
+            const body: ReportQueryParams = {
+              type: report_type,
+              group_by,
+              aggregate,
+              occurred_after,
+              occurred_before,
+              ...(schema_version !== undefined && { schema_version }),
+              ...(filters !== undefined && { filters }),
+              ...(task_filter !== undefined && { task_filter }),
+              ...(group_limit !== undefined && { limit: group_limit }),
+            };
+            const response = await client.reports.query(body, {
+              signal: ctx.mcpReq.signal,
+            });
+            return jsonResponse({
+              ...response,
+              note: "analytics data lags by about 75 minutes, so recent reports may be missing. missing group_by field values are null. tasks without matching reports do not appear; count_distinct can count the same task in multiple groups.",
+            });
+          }
         }
       } catch (error) {
-        throwToolError("manage_tasks", params.action, error);
+        const note =
+          params.action === "query_reports" &&
+          error instanceof APIError &&
+          apiErrorCode(error) === "query_timeout"
+            ? "the query exceeded the 10-second runtime limit; try a shorter occurrence window."
+            : undefined;
+        throwToolError("manage_tasks", params.action, error, note);
       }
     },
   );
