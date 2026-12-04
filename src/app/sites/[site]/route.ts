@@ -101,23 +101,17 @@ async function handle(req: NextRequest, context: RouteContext) {
       `This grant is for ${lookup.grant.site}, not ${site}`,
     );
 
-  // The request ends when the exchanged token does, streams included.
-  const response = await handler.fetch(
-    new NextRequest(req, {
-      signal: AbortSignal.any([
-        req.signal,
-        AbortSignal.timeout(Math.max(1, credential.expiresAt - Date.now())),
-      ]),
-    }),
-    {
-      authInfo: {
-        token: credential.token,
-        scopes: credential.scopes,
-        clientId: "mcp-server",
-        extra: { consentedSite: { grant: lookup.grant, client } },
-      },
+  // Not bounded by the exchanged token's expiry: the token only has to be
+  // valid when each API call starts, and aborting mid-invoke would hide the
+  // invocation's outcome from the client.
+  const response = await handler.fetch(req, {
+    authInfo: {
+      token: credential.token,
+      scopes: credential.scopes,
+      clientId: "mcp-server",
+      extra: { consentedSite: { grant: lookup.grant, client } },
     },
-  );
+  });
   const headers = new Headers(response.headers);
   for (const [key, value] of Object.entries(CORS_HEADERS))
     headers.set(key, value);

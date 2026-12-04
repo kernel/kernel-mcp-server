@@ -40,18 +40,21 @@ describe("/.well-known/oauth-protected-resource/sites/<site>", () => {
     expect(metadata.authorization_endpoint).toBe(`${issuer}/authorize`);
   });
 
-  test.each(["localhost", "PurelyMail.com", "a..com", "evil.com%2Fmcp"])(
-    "rejects %s as a site",
-    async (site) => {
-      const response = await discovery(
-        new NextRequest(
-          `https://mcp.onkernel.com/.well-known/oauth-protected-resource/sites/x`,
-        ),
-        params(site),
-      );
-      expect(response.status).toBe(404);
-    },
-  );
+  test.each([
+    "localhost",
+    "PurelyMail.com",
+    "a..com",
+    "evil.com%2Fmcp",
+    "purelymail.com\n",
+  ])("rejects %s as a site", async (site) => {
+    const response = await discovery(
+      new NextRequest(
+        `https://mcp.onkernel.com/.well-known/oauth-protected-resource/sites/x`,
+      ),
+      params(site),
+    );
+    expect(response.status).toBe(404);
+  });
 });
 
 type Grant = {
