@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 
+import { APIError } from "@onkernel/sdk";
 import { describe, expect, test } from "bun:test";
 import {
   connectTestMcp,
@@ -7,6 +8,15 @@ import {
   toolResultText,
 } from "@/lib/mcp/mcp-test-fixtures";
 import { registerTaskCapabilities } from "@/lib/mcp/tools/tasks";
+
+const reportQuery = {
+  action: "query_reports",
+  report_type: "task.result",
+  group_by: ["data.result"],
+  aggregate: { operation: "count" },
+  occurred_after: "2026-11-01T00:00:00Z",
+  occurred_before: "2026-12-01T00:00:00Z",
+};
 
 function page(items: unknown[] = []) {
   return {
@@ -319,6 +329,186 @@ describe("manage_tasks", () => {
     }
   });
 
+  test("queries reports in the selected project and preserves optional filters and unset defaults", async () => {
+    const calls: unknown[] = [];
+    const groups = [
+      { key: { "data.result": "succeeded" }, value: 2 },
+      { key: { "data.result": null }, value: 1 },
+    ];
+    const { client, close } = await connectTestMcp(registerTaskCapabilities, {
+      reports: {
+        query: async (body: unknown, options: { signal: AbortSignal }) => {
+          expect(options.signal).toBeInstanceOf(AbortSignal);
+          calls.push(body);
+          return { groups };
+        },
+      },
+    });
+    const filters = {
+      "data.duration_ms": 0,
+      "data.retried": false,
+      "data.region": "test",
+    };
+    const task_filter = {
+      metadata: { suite: "smoke" },
+      browser_ids: ["browser_1", "browser_2"],
+      started_after: "2026-10-31T20:00:00-04:00",
+      started_before: "2026-12-01T00:00:00Z",
+    };
+    const aggregate = { operation: "count_distinct", field: "task_id" };
+    try {
+      const result = await client.callTool({
+        name: "manage_tasks",
+        arguments: {
+          ...reportQuery,
+          project: "proj_test",
+          schema_version: 2,
+          aggregate,
+          filters,
+          task_filter,
+          group_limit: 1000,
+        },
+      });
+      const body = toolResultJSON(result);
+      expect(body.groups).toEqual(groups);
+      expect(body.note).toContain("lags by about 75 minutes");
+      expect(body.note).toContain("tasks without matching reports");
+      expect(body.note).toContain("same task in multiple groups");
+      expect(toolResultText(result)).toBe(JSON.stringify(body));
+
+      await client.callTool({ name: "manage_tasks", arguments: reportQuery });
+      const wrongProject = await client.callTool({
+        name: "manage_tasks",
+        arguments: { ...reportQuery, project: "other" },
+      });
+      expect(wrongProject.isError).toBe(true);
+      expect(toolResultText(wrongProject)).toContain("fixed project");
+      const required = {
+        type: reportQuery.report_type,
+        group_by: reportQuery.group_by,
+        aggregate: reportQuery.aggregate,
+        occurred_after: reportQuery.occurred_after,
+        occurred_before: reportQuery.occurred_before,
+      };
+      expect(calls).toStrictEqual([
+        {
+          ...required,
+          schema_version: 2,
+          aggregate,
+          filters,
+          task_filter,
+          limit: 1000,
+        },
+        required,
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("rejects invalid or inapplicable query inputs before SDK calls", async () => {
+    let calls = 0;
+    const { client, close } = await connectTestMcp(registerTaskCapabilities, {
+      reports: {
+        query: async () => {
+          calls++;
+          return { groups: [] };
+        },
+      },
+    });
+    try {
+      for (const override of [
+        { report_type: undefined },
+        { report_type: "x".repeat(129) },
+        { group_by: undefined },
+        { group_by: [] },
+        { group_by: ["result"] },
+        { group_by: ["data.a", "data.b", "data.c", "data.d"] },
+        { aggregate: undefined },
+        { aggregate: { operation: "count", field: "task_id" } },
+        { aggregate: { operation: "count_distinct" } },
+        { aggregate: { operation: "sum" } },
+        { aggregate: { operation: "median", field: "data.duration_ms" } },
+        { occurred_after: "2026-11-01" },
+        { occurred_before: undefined },
+        { occurred_before: "2026-10-31T23:59:59Z" },
+        { occurred_before: "2026-12-01T00:00:01Z" },
+        { filters: { "data.result": null } },
+        {
+          filters: Object.fromEntries(
+            Array.from({ length: 11 }, (_, i) => [`data.key_${i}`, i]),
+          ),
+        },
+        { task_filter: { browser_ids: [""] } },
+        { task_filter: { browser_ids: Array(101).fill("browser_1") } },
+        {
+          task_filter: {
+            metadata: Object.fromEntries(
+              Array.from({ length: 21 }, (_, i) => [`key_${i}`, "value"]),
+            ),
+          },
+        },
+        { task_filter: { metadata: { "": "value" } } },
+        { task_filter: { started_after: "yesterday" } },
+        { schema_version: 0 },
+        { group_limit: 1001 },
+        { task_id: "task_1" },
+        { offset: 0 },
+        { limit: 20 },
+      ]) {
+        const result = await client.callTool({
+          name: "manage_tasks",
+          arguments: { ...reportQuery, ...override },
+        });
+        expect(result.isError).toBe(true);
+      }
+      const list = await client.callTool({
+        name: "manage_tasks",
+        arguments: {
+          action: "list_reports",
+          task_id: "task_1",
+          group_limit: 2,
+        },
+      });
+      expect(list.isError).toBe(true);
+      expect(toolResultText(list)).toContain(
+        "group_limit does not apply to list_reports",
+      );
+      expect(calls).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+
+  test("returns the query timeout code with guidance to narrow the window", async () => {
+    const { client, close } = await connectTestMcp(registerTaskCapabilities, {
+      reports: {
+        query: async () => {
+          throw APIError.generate(
+            422,
+            { code: "query_timeout", message: "query timed out" },
+            undefined,
+            new Headers(),
+          );
+        },
+      },
+    });
+    try {
+      const result = await client.callTool({
+        name: "manage_tasks",
+        arguments: reportQuery,
+      });
+      expect(result.isError).toBe(true);
+      expect(toolResultText(result)).toContain("[code: query_timeout]");
+      expect(toolResultText(result)).toContain("10-second runtime limit");
+      expect(toolResultText(result)).toContain(
+        "try a shorter occurrence window",
+      );
+    } finally {
+      await close();
+    }
+  });
+
   test("advertises API limits and non-destructive annotations", async () => {
     const { client, close } = await connectTestMcp(
       registerTaskCapabilities,
@@ -336,6 +526,54 @@ describe("manage_tasks", () => {
       });
       expect(tool?.description).toContain("list_report_types");
       expect(tool?.description).toContain("oldest first");
+      expect(tool?.inputSchema.properties?.action).toMatchObject({
+        enum: expect.arrayContaining(["query_reports"]),
+        description: expect.stringContaining("project-wide tasks:read"),
+      });
+      expect(tool?.inputSchema.properties?.group_by).toMatchObject({
+        minItems: 1,
+        maxItems: 3,
+        items: { pattern: "^data(\\.[A-Za-z0-9_]+)+$" },
+      });
+      expect(tool?.inputSchema.properties?.aggregate).toMatchObject({
+        properties: {
+          operation: { enum: ["count", "count_distinct", "sum", "avg"] },
+          field: { type: "string" },
+        },
+        required: ["operation"],
+        additionalProperties: false,
+      });
+      expect(tool?.inputSchema.properties?.filters).toMatchObject({
+        type: "object",
+        maxProperties: 10,
+        additionalProperties: {
+          anyOf: [
+            { type: "string" },
+            { type: "number" },
+            { type: "boolean" },
+          ],
+        },
+      });
+      expect(tool?.inputSchema.properties?.task_filter).toMatchObject({
+        properties: {
+          browser_ids: { maxItems: 100 },
+          metadata: {
+            maxProperties: 20,
+            additionalProperties: { type: "string" },
+          },
+          started_after: { format: "date-time" },
+          started_before: { format: "date-time" },
+        },
+      });
+      expect(tool?.inputSchema.properties?.occurred_before).toMatchObject({
+        format: "date-time",
+        description: expect.stringContaining("30 days"),
+      });
+      expect(tool?.inputSchema.properties?.group_limit).toMatchObject({
+        minimum: 1,
+        maximum: 1000,
+        description: expect.stringContaining("default 100"),
+      });
       expect(tool?.inputSchema.properties?.query).toMatchObject({
         type: "string",
         maxLength: 1000,
@@ -362,13 +600,10 @@ describe("manage_tasks", () => {
             | undefined
         )?.description,
       ).toContain("16 kb");
-      expect(
-        (
-          tool?.inputSchema.properties?.limit as
-            | { description?: string }
-            | undefined
-        )?.description,
-      ).toContain("default 20");
+      expect(tool?.inputSchema.properties?.limit).toMatchObject({
+        maximum: 100,
+        description: expect.stringContaining("default 20"),
+      });
       expect(tool?.inputSchema.properties?.offset).toMatchObject({
         minimum: 0,
       });

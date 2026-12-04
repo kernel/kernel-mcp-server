@@ -19,6 +19,9 @@ import {
 } from "@/lib/mcp/project-selection";
 import { paginationParams } from "@/lib/mcp/schemas";
 
+const projectLimitsNote =
+  'concurrent_sessions_used counts active on-demand browsers and pool reservations in this project. compare it to max_concurrent_sessions, or, when there is no override, default_project_max_concurrent_sessions from manage_projects action "get_org_limits".';
+
 export function registerProjectCapabilities(
   server: McpServer,
   dependencies: McpDependencies = defaultMcpDependencies,
@@ -28,7 +31,7 @@ export function registerProjectCapabilities(
     "manage_projects",
     {
       description:
-        'manage KERNEL projects: "create", "list", "get", "update" (rename/archive), "delete" (empty projects), "get_limits", or "update_limits". for the authenticated organization, use "get_org_limits" for limits and usage, "update_org_limits" for the default project cap, or "get_entitlements" for effective access.',
+        'manage KERNEL projects: "create", "list", "get", "update" (rename/archive), "delete" (empty projects), "get_limits" (limits and usage), or "update_limits". for the authenticated organization, use "get_org_limits" for limits and usage, "update_org_limits" for the default project cap, or "get_entitlements" for effective access.',
       inputSchema: z.object({
         action: z
           .enum([
@@ -233,7 +236,7 @@ export function registerProjectCapabilities(
               );
             }
             const limits = await client.projects.limits.retrieve(idOrName);
-            return jsonResponse(limits);
+            return jsonResponse({ ...limits, note: projectLimitsNote });
           }
           case "update_limits": {
             const idOrName = requestedProject(params);
@@ -267,7 +270,7 @@ export function registerProjectCapabilities(
               idOrName,
               updateParams,
             );
-            return jsonResponse(limits);
+            return jsonResponse({ ...limits, note: projectLimitsNote });
           }
         }
       } catch (error) {
