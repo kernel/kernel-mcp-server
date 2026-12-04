@@ -92,7 +92,7 @@ const reportQueryTaskFilterSchema = z.strictObject({
     .describe("only tasks linked to any of these browser ids.")
     .optional(),
   metadata: z
-    .record(z.string(), z.string())
+    .record(z.string().min(1), z.string())
     .refine((value) => Object.keys(value).length <= 20, "at most 20 keys.")
     .meta({ maxProperties: 20 })
     .describe("exact matches on task metadata.")

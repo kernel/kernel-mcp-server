@@ -448,6 +448,7 @@ describe("manage_tasks", () => {
             ),
           },
         },
+        { task_filter: { metadata: { "": "value" } } },
         { task_filter: { started_after: "yesterday" } },
         { schema_version: 0 },
         { group_limit: 1001 },
