@@ -24,7 +24,7 @@ import { scopeChallengeOf } from "@/lib/scope-challenge";
 import {
   DEPRECATED_TOOL_PARAMS,
   deprecatedParamConflict,
-  objectRejectingRemovedParams,
+  toolInputObject,
 } from "@/lib/mcp/deprecated-params";
 import { proxyConfigSchema } from "@/lib/mcp/proxy-config";
 import {
@@ -57,7 +57,7 @@ export function managedAuthResourceMeta() {
 const authLoginInputSchema = (
   toolName: "open_auth_login" | "begin_auth_login",
 ) =>
-  objectRejectingRemovedParams(toolName)({
+  toolInputObject(toolName)({
     ...projectSelectionInputSchema(),
     mode: z.enum(["new_login", "reauth"]),
     connection_id: z.string().min(1).optional(),
@@ -94,7 +94,7 @@ const authLoginInputSchema = (
           .optional(),
       })
       .describe(
-        "browser settings for this managed-auth flow. they become the connection defaults for a new login or override them for this reauth. cannot be combined with browser_telemetry or region.",
+        "browser settings for this managed-auth flow. they become the connection defaults for a new login or override them for this reauth.",
       )
       .optional(),
     browser_telemetry: managedAuthBrowserTelemetrySchema
@@ -204,7 +204,7 @@ export function registerAuthLoginApp(server: McpServer) {
     {
       title: "open secure managed-auth login",
       description:
-        'open KERNEL\'s secure interactive login panel so the user can enter credentials and mfa without exposing them to the conversation. use this when a user directly asks to log in/sign in, or after a protected browser task discovers authentication is needed and the user consents. a direct request to log in is already consent; do not ask again. first list manage_auth_connections for the exact domain across all pages. reuse an authenticated connection, ask the user to choose only when multiple relevant accounts exist, or call this tool with mode="reauth" and connection_id for an existing connection that needs authentication. if none exists, call with mode="new_login", domain, and a concise stable profile_name derived from the service (for example "hacker-news") unless the user supplied one; do not ask solely for a profile name. replay recording and default operational browser telemetry are enabled unless explicitly disabled with record_session=false or browser_telemetry={enabled:false}. this launcher never creates or starts a flow—the app does that only after the user clicks continue. immediately follow the returned next_action, repeat its read-only wait while pending, then resume the original task using the authenticated profile_name. never ask for passwords, credentials, otps, or mfa values in chat.',
+        'open KERNEL\'s secure interactive login panel so the user can enter credentials and mfa without exposing them to the conversation. use this when a user directly asks to log in/sign in, or after a protected browser task discovers authentication is needed and the user consents. a direct request to log in is already consent; do not ask again. first list manage_auth_connections for the exact domain across all pages. reuse an authenticated connection, ask the user to choose only when multiple relevant accounts exist, or call this tool with mode="reauth" and connection_id for an existing connection that needs authentication. if none exists, call with mode="new_login", domain, and a concise stable profile_name derived from the service (for example "hacker-news") unless the user supplied one; do not ask solely for a profile name. replay recording and default operational browser telemetry are enabled unless explicitly disabled with record_session=false or browser.telemetry={enabled:false}. this launcher never creates or starts a flow—the app does that only after the user clicks continue. immediately follow the returned next_action, repeat its read-only wait while pending, then resume the original task using the authenticated profile_name. never ask for passwords, credentials, otps, or mfa values in chat.',
       inputSchema: authLoginInputSchema("open_auth_login"),
       annotations: {
         readOnlyHint: false,
