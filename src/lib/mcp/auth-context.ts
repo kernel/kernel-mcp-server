@@ -27,7 +27,7 @@ const effectivePolicySchema = z.object({
 const authContextSchema: z.ZodType<AuthContext> = z.object({
   authentication: z.object({
     method: z.enum(["api_key", "jwt"]),
-    source: z.enum(["api_key", "oauth", "dashboard"]),
+    source: z.enum(["api_key", "oauth", "dashboard", "vercel"]),
     credential_id: z.string().nullable(),
   }),
   principal: z.object({

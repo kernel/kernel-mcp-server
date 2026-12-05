@@ -8,10 +8,12 @@ import {
   errorResponse,
   jsonResponse,
   paginatedJsonResponse,
+  rejectUnusedFields,
   textResponse,
   throwToolError,
 } from "@/lib/mcp/responses";
 import {
+  connectionContextFromAuthInfo,
   projectSelectionInputSchema,
   requestedProject,
 } from "@/lib/mcp/project-selection";
@@ -26,7 +28,7 @@ export function registerProjectCapabilities(
     "manage_projects",
     {
       description:
-        'manage KERNEL projects for resource isolation within an organization. use "create" to create a project, "list" to discover projects, "get" to retrieve one, "update" to rename or archive one, "delete" to remove an empty project, "get_limits" to inspect project caps, or "update_limits" to change project caps.',
+        'manage KERNEL projects: "create", "list", "get", "update" (rename/archive), "delete" (empty projects), "get_limits", or "update_limits". for the authenticated organization, use "get_org_limits" for limits and usage, "update_org_limits" for the default project cap, or "get_entitlements" for effective access.',
       inputSchema: z.object({
         action: z
           .enum([
@@ -37,8 +39,13 @@ export function registerProjectCapabilities(
             "delete",
             "get_limits",
             "update_limits",
+            "get_org_limits",
+            "update_org_limits",
+            "get_entitlements",
           ])
-          .describe("operation to perform."),
+          .describe(
+            "operation to perform. org actions take no project selector; update_org_limits needs an organization-wide connection.",
+          ),
         ...projectSelectionInputSchema({
           project:
             "project name or id. required for get, update, delete, get_limits, and update_limits.",
@@ -75,7 +82,15 @@ export function registerProjectCapabilities(
           .int()
           .min(0)
           .describe(
-            "(update_limits) maximum concurrent browser sessions for this project. set 0 to remove the cap.",
+            "(update_limits) concurrent on-demand sessions plus pool reservations. set 0 to remove the cap.",
+          )
+          .optional(),
+        default_project_max_concurrent_sessions: z
+          .number()
+          .int()
+          .min(0)
+          .describe(
+            "(update_org_limits) required. default cap for projects without an override. 0 removes the default; cannot exceed the org limit, which still applies.",
           )
           .optional(),
         max_pooled_sessions: z
@@ -97,10 +112,61 @@ export function registerProjectCapabilities(
     },
     async (params, ctx) => {
       if (!ctx.http?.authInfo) throw new Error("authentication required");
-      const client = dependencies.createKernelClient(ctx.http.authInfo.token);
+      const auth = ctx.http.authInfo;
+      if (
+        params.action !== "update_org_limits" &&
+        params.default_project_max_concurrent_sessions !== undefined
+      ) {
+        return errorResponse(
+          "error: default_project_max_concurrent_sessions is only for update_org_limits.",
+        );
+      }
+      const client = dependencies.createKernelClient(auth.token);
 
       try {
         switch (params.action) {
+          case "get_entitlements":
+          case "get_org_limits": {
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+            ]);
+            if (unused) return unused;
+            if (params.action === "get_entitlements") {
+              return jsonResponse({
+                ...(await client.organization.entitlements.retrieve()),
+                note: "use these effective features and limits rather than inferring access from the plan id. null constraints mean unlimited.",
+              });
+            }
+            return jsonResponse(await client.organization.limits.retrieve());
+          }
+          case "update_org_limits": {
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+              "default_project_max_concurrent_sessions",
+            ]);
+            if (unused) return unused;
+            if (
+              connectionContextFromAuthInfo(auth).scope.kind !== "organization"
+            ) {
+              return errorResponse(
+                "error: update_org_limits requires an organization-wide connection.",
+              );
+            }
+            if (params.default_project_max_concurrent_sessions === undefined) {
+              return errorResponse(
+                "error: default_project_max_concurrent_sessions is required for update_org_limits.",
+              );
+            }
+            return jsonResponse(
+              await client.organization.limits.update(
+                {
+                  default_project_max_concurrent_sessions:
+                    params.default_project_max_concurrent_sessions,
+                },
+                { maxRetries: 0, signal: ctx.mcpReq.signal },
+              ),
+            );
+          }
           case "create": {
             if (!params.name) {
               return errorResponse("error: name is required for create.");

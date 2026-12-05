@@ -218,7 +218,7 @@ const workloadIdentityInputSchema = z.object({
     .optional(),
   policy: apiKeyPolicySchema
     .describe(
-      "(create_rule, update_rule) allow statements for that project in scoped api-key policy format; api-key actions and every unlisted action/resource are denied.",
+      "(create_rule, update_rule) allow statements for that project. use exact action names, not wildcards. api-key actions and unlisted access are denied.",
     )
     .optional(),
   token_audience: z

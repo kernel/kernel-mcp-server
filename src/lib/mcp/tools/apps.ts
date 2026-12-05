@@ -12,14 +12,41 @@ import {
   errorResponse,
   jsonResponse,
   paginatedJsonResponse,
+  rejectUnusedFields,
   textResponse,
   throwToolError,
 } from "@/lib/mcp/responses";
-import { paginationParams } from "@/lib/mcp/schemas";
+import { apiKeyPolicySchema, paginationParams } from "@/lib/mcp/schemas";
 import {
   projectForOperation,
   projectSelectionInputSchema,
 } from "@/lib/mcp/project-selection";
+
+const publicDeploymentSourceSchema = z.strictObject({
+  type: z.literal("github"),
+  url: z
+    .string()
+    .regex(/^https:\/\/github\.com\/[a-z\d-]+\/[a-z\d._-]+\/?$/i)
+    .describe(
+      "public repository base url; no tree/blob suffix or credentials.",
+    ),
+  ref: z.string().min(1).describe("git branch, tag, or commit sha."),
+  path: z
+    .string()
+    .describe("subdirectory; omit for repository root.")
+    .optional(),
+  entrypoint: z.string().min(1).describe("entrypoint relative to path."),
+});
+
+const deploymentPolicySchema = apiKeyPolicySchema.refine(
+  ({ statements }) =>
+    statements.some(({ action }) => action === "invocations:write") &&
+    statements.every(
+      ({ action }) =>
+        !action.includes("*") && action !== "api_keys:issue_beyond_expiry",
+    ),
+  "runtime_policy requires exact actions including invocations:write; api_keys:issue_beyond_expiry is not allowed.",
+);
 
 export function registerAppCapabilities(
   server: McpServer,
@@ -63,17 +90,19 @@ export function registerAppCapabilities(
     "manage_apps",
     {
       description:
-        'manage KERNEL apps when an agent needs to discover deployed app actions, invoke an app, or inspect deployment/invocation state. use "list_apps" before invoking an unknown app. "invoke" starts an action asynchronously and returns an invocation_id immediately. use "list_invocations" to find runs, "list_invocation_browsers" to discover their browser sessions, and "get_invocation" after a short delay to inspect one state. list_invocation_browsers includes leased_at only for leased pooled sessions, showing when each was last leased, and replay metadata when recording started with the browser. do not poll indefinitely; if a run is still active, report its id. "delete_invocation_browsers" terminates every active browser created by one invocation. deployment and invocation event streams are intentionally represented by bounded list/get calls rather than an open sse stream.',
-      inputSchema: z.object({
+        'manage KERNEL apps. "create_deployment" deploys public github source; use "list_deployments", "get_deployment", or "delete_deployment" for existing deployments. "list_apps" discovers deployed actions; "invoke" queues one and returns its id. use "list_invocations" or "get_invocation" for status, "cancel_invocation" to mark a run failed, "list_invocation_browsers" for its sessions, and "delete_invocation_browsers" to end all its active sessions. do not poll indefinitely.',
+      inputSchema: z.strictObject({
         ...projectSelectionInputSchema(),
         action: z
           .enum([
             "list_apps",
             "invoke",
+            "create_deployment",
             "get_deployment",
             "list_deployments",
             "delete_deployment",
             "get_invocation",
+            "cancel_invocation",
             "list_invocations",
             "list_invocation_browsers",
             "delete_invocation_browsers",
@@ -90,7 +119,29 @@ export function registerAppCapabilities(
           .string()
           .min(1)
           .describe(
-            "(list_apps, invoke, list_deployments, list_invocations) app version filter. defaults to 'latest' for invoke. deployment version filtering requires app_name.",
+            "(create_deployment, invoke) version, default latest. (list_apps, list_deployments, list_invocations) version filter; list_deployments also needs app_name.",
+          )
+          .optional(),
+        source: publicDeploymentSourceSchema
+          .describe(
+            "(create_deployment) required public github source. deploy only user-approved code and prefer a reviewed commit sha. no tokens, private source, or archive uploads.",
+          )
+          .optional(),
+        region: z
+          .literal("aws.us-east-1a")
+          .describe(
+            "(create_deployment) deployment region; defaults to aws.us-east-1a.",
+          )
+          .optional(),
+        force: z
+          .boolean()
+          .describe(
+            "(create_deployment) overwrite the same app version; defaults to false. confirm before overwriting.",
+          )
+          .optional(),
+        runtime_policy: deploymentPolicySchema
+          .describe(
+            "(create_deployment) requires scoped deployments. use exact actions within the deployment project; include container-wide invocations:write for callbacks and omit api_keys:issue_beyond_expiry. explicit ids must exist. a scoped caller may grant only its own permissions; scoped invokers must cover the policy. it outlives deployment credentials and each run gets a fresh 65-minute key. omit for an unscoped key with an unscoped caller; for a scoped caller omission grants project-wide callbacks and each of browsers:create/use/delete it holds. send only the callback grant for callback-only access.",
           )
           .optional(),
         query: z
@@ -131,7 +182,7 @@ export function registerAppCapabilities(
           .string()
           .min(1)
           .describe(
-            "(get_invocation, list_invocation_browsers, delete_invocation_browsers) invocation id.",
+            "(get_invocation, cancel_invocation, list_invocation_browsers, delete_invocation_browsers) invocation id.",
           )
           .optional(),
         invocation_status: z
@@ -163,6 +214,17 @@ export function registerAppCapabilities(
       );
 
       try {
+        if (
+          params.action !== "create_deployment" &&
+          (params.source !== undefined ||
+            params.region !== undefined ||
+            params.force !== undefined ||
+            params.runtime_policy !== undefined)
+        ) {
+          return errorResponse(
+            "error: source, region, force and runtime_policy are only for create_deployment.",
+          );
+        }
         switch (params.action) {
           case "list_apps": {
             const page = await client.apps.list({
@@ -196,6 +258,43 @@ export function registerAppCapabilities(
             return jsonResponse({
               ...invocation,
               invocation_id: invocation.id,
+            });
+          }
+          case "create_deployment": {
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+              "project",
+              "project_id",
+              "source",
+              "version",
+              "region",
+              "force",
+              "runtime_policy",
+            ]);
+            if (unused) return unused;
+            if (!params.source) {
+              return errorResponse(
+                "error: source is required for create_deployment.",
+              );
+            }
+            const { env_vars: _env, ...deployment } =
+              await client.deployments.create(
+                {
+                  source: params.source,
+                  ...(params.version !== undefined && {
+                    version: params.version,
+                  }),
+                  ...(params.region !== undefined && { region: params.region }),
+                  ...(params.force !== undefined && { force: params.force }),
+                  ...(params.runtime_policy !== undefined && {
+                    runtime_policy: params.runtime_policy,
+                  }),
+                },
+                { maxRetries: 0, signal: ctx.mcpReq.signal },
+              );
+            return jsonResponse({
+              ...deployment,
+              note: 'check deployment status with manage_apps action "get_deployment" and deployment_id set to id. use manage_apps action "list_apps" when the deployment is running.',
             });
           }
           case "get_deployment": {
@@ -248,6 +347,29 @@ export function registerAppCapabilities(
               );
             return jsonResponse(invocation);
           }
+          case "cancel_invocation": {
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+              "project",
+              "project_id",
+              "invocation_id",
+            ]);
+            if (unused) return unused;
+            if (!params.invocation_id) {
+              return errorResponse(
+                "error: invocation_id is required for cancel_invocation.",
+              );
+            }
+            const invocation = await client.invocations.update(
+              params.invocation_id,
+              { status: "failed" },
+              { maxRetries: 0, signal: ctx.mcpReq.signal },
+            );
+            return jsonResponse({
+              ...invocation,
+              note: 'cancellation marks the invocation failed. use manage_apps action "list_invocation_browsers" with this invocation_id to check its browser sessions separately.',
+            });
+          }
           case "list_invocations": {
             const page = await client.invocations.list({
               ...(params.action_name !== undefined && {
@@ -281,6 +403,8 @@ export function registerAppCapabilities(
                 session_id: browser.session_id,
                 browser_live_view_url: browser.browser_live_view_url,
                 captcha_solver: browser.captcha_solver,
+                standby_idle_timeout_seconds:
+                  browser.standby_idle_timeout_seconds,
                 ...(browser.fingerprint !== undefined && {
                   fingerprint: browser.fingerprint,
                 }),
@@ -297,6 +421,7 @@ export function registerAppCapabilities(
                   replay: browser.replay,
                 }),
               })),
+              note: "leased_at is when a pooled session was last leased; replay metadata is present when recording started with the browser.",
             });
           }
           case "delete_invocation_browsers": {
@@ -309,6 +434,15 @@ export function registerAppCapabilities(
           }
         }
       } catch (error) {
+        if (params.action === "create_deployment") {
+          throwToolError(
+            "manage_apps",
+            params.action,
+            error,
+            'check manage_apps action "list_deployments" in the same project before retrying an uncertain create.',
+            "the deployment request did not return a result.",
+          );
+        }
         throwToolError("manage_apps", params.action, error);
       }
     },

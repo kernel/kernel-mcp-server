@@ -1241,6 +1241,58 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
 });
 
 describe("manage_browsers captcha solving and fingerprint overrides", () => {
+  test("updates the live solver, preserving false and leaving omitted controls out", async () => {
+    const calls: unknown[] = [];
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: {
+          update: async (id: string, params: unknown) => {
+            calls.push([id, params]);
+            return { session_id: id };
+          },
+        },
+      },
+    );
+    try {
+      const tool = (await client.listTools()).tools.find(
+        ({ name }) => name === "manage_browsers",
+      );
+      expect(
+        tool?.inputSchema.properties?.captcha_solver_enabled,
+      ).toMatchObject({
+        type: "boolean",
+        description: expect.stringContaining(
+          "available only on browsers launched with automatic captcha handling and on macos browsers",
+        ),
+      });
+      const call = (action: string, params: Record<string, unknown>) =>
+        client.callTool({
+          name: "manage_browsers",
+          arguments: { action, session_id: "browser_1", ...params },
+        });
+      for (const params of [
+        { captcha_solver_enabled: false },
+        { captcha_solver_enabled: true },
+        { name: "renamed" },
+      ]) {
+        expect((await call("update", params)).isError).toBeUndefined();
+      }
+      expect(
+        (await call("get", { captcha_solver_enabled: false })).isError,
+      ).toBe(true);
+      expect(
+        (await call("update", { captcha_solver: { enabled: false } })).isError,
+      ).toBe(true);
+      expect(calls).toEqual([
+        ["browser_1", { captcha_solver_enabled: false }],
+        ["browser_1", { captcha_solver_enabled: true }],
+        ["browser_1", { name: "renamed" }],
+      ]);
+    } finally {
+      await close();
+    }
+  });
   test("forwards captcha_solver false and rejects update-time or conflicting settings", async () => {
     const creates: unknown[] = [];
     let updates = 0;
@@ -1494,9 +1546,15 @@ describe("manage_browsers host platform", () => {
         | undefined;
       expect(platform?.properties?.os?.enum).toEqual(["linux", "macos"]);
       expect(platform?.description).toContain(
-        "reported browser os override changes only what sites see",
+        "the reported browser os override changes only what a linux browser reports to sites",
+      );
+      expect(platform?.description).toContain(
+        "active paid start-up or enterprise plan",
       );
       expect(platform?.description).toContain("profile_id/profile_name");
+      expect(platform?.description).toContain(
+        "bandwidth, standby_idle_timeout_seconds",
+      );
       expect(platform?.description).toContain("platform_unavailable");
       expect(platform?.description).toContain("unsupported_configuration");
       expect(platform?.description).toContain("unsupported_fields");
@@ -1563,6 +1621,166 @@ describe("manage_browsers host platform", () => {
       expect(toolResultText(result)).toContain(
         "unsupported fields: headless, profile.",
       );
+    } finally {
+      await close();
+    }
+  });
+});
+
+describe("manage_browsers standby and bandwidth", () => {
+  test("advertises bounds, forwards partial bandwidth and standby settings, and preserves standby in results", async () => {
+    const writes: unknown[] = [];
+    const browser = { session_id: "brr_1", standby_idle_timeout_seconds: 300 };
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: {
+          create: async (params: unknown) => {
+            writes.push(params);
+            return browser;
+          },
+          update: async (id: string, params: unknown) => {
+            writes.push([id, params]);
+            return browser;
+          },
+          retrieve: async () => browser,
+          list: async () => ({ getPaginatedItems: () => [browser] }),
+        },
+      },
+    );
+
+    try {
+      const { tools } = await client.listTools();
+      expect(tools[0].inputSchema.properties).toMatchObject({
+        standby_idle_timeout_seconds: {
+          type: "integer",
+          minimum: 10,
+          maximum: 300,
+        },
+        bandwidth: {
+          type: "object",
+          additionalProperties: false,
+          minProperties: 1,
+          properties: {
+            download_mbps: { type: "integer", minimum: 1, maximum: 300 },
+            upload_mbps: { type: "integer", minimum: 1, maximum: 300 },
+          },
+        },
+      });
+      const call = async (args: Record<string, unknown>) =>
+        toolResultJSON(
+          await client.callTool({ name: "manage_browsers", arguments: args }),
+        );
+      const create = await call({
+        action: "create",
+        gpu: false,
+        standby_idle_timeout_seconds: 300,
+        bandwidth: { download_mbps: 1 },
+      });
+      const update = await call({
+        action: "update",
+        session_id: "brr_1",
+        bandwidth: { upload_mbps: 300 },
+      });
+      await call({
+        action: "update",
+        session_id: "brr_1",
+        standby_idle_timeout_seconds: 10,
+      });
+      await call({ action: "create" });
+
+      expect(writes).toEqual([
+        {
+          gpu: false,
+          standby_idle_timeout_seconds: 300,
+          bandwidth: { download_mbps: 1 },
+        },
+        ["brr_1", { bandwidth: { upload_mbps: 300 } }],
+        ["brr_1", { standby_idle_timeout_seconds: 10 }],
+        {},
+      ]);
+      expect(create.browser).toEqual(browser);
+      expect(update.browser).toEqual(browser);
+      expect(update.note).toContain("do not include bandwidth limits");
+      expect(await call({ action: "get", session_id: "brr_1" })).toEqual(
+        browser,
+      );
+      expect((await call({ action: "list" })).items).toEqual([browser]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("rejects malformed, out-of-range, and inapplicable settings before calling the SDK", async () => {
+    let calls = 0;
+    const record = async () => {
+      calls++;
+    };
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: { create: record, list: record, retrieve: record },
+      },
+    );
+    try {
+      for (const args of [
+        ...[0, 9, 301, 10.5].map((standby_idle_timeout_seconds) => ({
+          action: "create",
+          standby_idle_timeout_seconds,
+        })),
+        ...[
+          {},
+          { upload_mbps: 0 },
+          { download_mbps: 301 },
+          { upload_mbps: 1.5 },
+          { upload_mbps: 10, other: 5 },
+        ].map((bandwidth) => ({ action: "create", bandwidth })),
+        {
+          action: "get",
+          session_id: "brr_1",
+          bandwidth: { download_mbps: 10 },
+        },
+        { action: "list", standby_idle_timeout_seconds: 10 },
+      ]) {
+        const result = await client.callTool({
+          name: "manage_browsers",
+          arguments: args,
+        });
+        expect(result.isError).toBe(true);
+      }
+      expect(calls).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+
+  test("gives retry guidance when a live bandwidth change conflicts", async () => {
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: {
+          update: async () => {
+            throw APIError.generate(
+              409,
+              undefined,
+              "browser could not apply the change",
+              new Headers(),
+            );
+          },
+        },
+      },
+    );
+    try {
+      const result = await client.callTool({
+        name: "manage_browsers",
+        arguments: {
+          action: "update",
+          session_id: "brr_1",
+          bandwidth: { download_mbps: 50 },
+        },
+      });
+      expect(result.isError).toBe(true);
+      expect(toolResultText(result)).toContain("retry later");
     } finally {
       await close();
     }
@@ -1950,11 +2168,8 @@ describe("manage_browsers save profile", () => {
       expect(profileName?.description).toContain(
         "saving does not attach it or change save_profile_changes",
       );
-      expect(browser?.description).toContain(
-        "save_profile restarts the browser: cdp, playwright, and webdriver connections close",
-      );
-      expect(browser?.description).toContain(
-        "call it at a stable point, such as right after a login completes",
+      expect(profileName?.description).toContain(
+        "save at a stable point: tabs reload and connections close",
       );
       expect(browser?.description).toContain(
         "mint a read or control live-view url",
@@ -2042,6 +2257,81 @@ describe("manage_browsers save profile", () => {
       await close();
     }
   });
+
+  test.each([
+    [400, "unsupported_profile_storage", "save_profile_changes=true"],
+    [409, "profile_storage_unavailable", "that storage is paused"],
+  ] as const)(
+    "guides save_profile storage errors (%s %s)",
+    async (status, code, guidance) => {
+      const { client, close } = await connectTestMcp(
+        registerBrowserCapabilities,
+        {
+          browsers: {
+            saveProfile: async () => {
+              throw APIError.generate(
+                status,
+                { code },
+                undefined,
+                new Headers(),
+              );
+            },
+          },
+        },
+      );
+      try {
+        const result = await client.callTool({
+          name: "manage_browsers",
+          arguments: {
+            action: "save_profile",
+            session_id: "browser_1",
+            profile_name: "snapshot",
+          },
+        });
+        expect(result.isError).toBe(true);
+        expect(toolResultText(result)).toContain(guidance);
+      } finally {
+        await close();
+      }
+    },
+  );
+
+  test.each(["create", "update"])(
+    "explains why a profile could not load on %s",
+    async (action) => {
+      const { client, close } = await connectTestMcp(
+        registerBrowserCapabilities,
+        {
+          browsers: {
+            [action]: async () => {
+              throw APIError.generate(
+                409,
+                { code: "profile_storage_unavailable" },
+                undefined,
+                new Headers(),
+              );
+            },
+          },
+        },
+      );
+      try {
+        const result = await client.callTool({
+          name: "manage_browsers",
+          arguments: {
+            action,
+            ...(action === "update" && { session_id: "browser_1" }),
+            profile_name: "work",
+          },
+        });
+        expect(result.isError).toBe(true);
+        expect(toolResultText(result)).toContain(
+          "lacks a profile-archive header or exceeds 4 GiB",
+        );
+      } finally {
+        await close();
+      }
+    },
+  );
 
   test("returns retry guidance when a save fails", async () => {
     const { client, close } = await connectTestMcp(

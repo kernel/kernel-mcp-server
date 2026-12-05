@@ -42,7 +42,7 @@ async function callCard(
 }
 
 describe("kernel-managed payment tools", () => {
-  test("creates a wallet, returns enrollment and observes payment-method eligibility", async () => {
+  test("creates a connected empty wallet and observes payment-method eligibility after enrollment", async () => {
     const expanded = {
       ...wallet,
       state: { provider: "kernel", status: "connected" },
@@ -66,7 +66,7 @@ describe("kernel-managed payment tools", () => {
       },
     };
     const fixture = await connectVaultTest([
-      Response.json(wallet),
+      Response.json({ ...wallet, state: expanded.state, action: undefined }),
       Response.json(expanded),
     ]);
     try {
@@ -79,7 +79,11 @@ describe("kernel-managed payment tools", () => {
           key: "wallet-1",
         }),
       );
-      expect(created.item.action).toEqual(wallet.action);
+      expect(created.item.action).toBeUndefined();
+      expect(created.item.state.status).toBe("connected");
+      expect(created.guidance.join(" ")).toContain(
+        'manage_vault_wallets action "add_payment_method"',
+      );
       expect(fixture.requests[0]).toMatchObject({
         method: "PUT",
         body: { type: "wallet", spec: { provider: "kernel" } },
@@ -600,6 +604,8 @@ describe("kernel-managed payment tools", () => {
       amount,
       currency: "USD",
       occurred_at: "2026-06-01T12:00:00Z",
+      order_id: "order-example",
+      order_url: "https://shop.example/orders/example",
     };
     const fixture = await connectVaultTest([
       Response.json(ready),

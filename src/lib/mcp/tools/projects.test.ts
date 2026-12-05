@@ -1,10 +1,114 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test";
-import { connectTestMcp, toolResultJSON } from "@/lib/mcp/mcp-test-fixtures";
+import { organizationWideAuthInfo } from "@/lib/mcp/auth-context.test-fixtures";
+import {
+  connectTestMcp,
+  toolResultJSON,
+  toolResultText,
+} from "@/lib/mcp/mcp-test-fixtures";
 import { registerProjectCapabilities } from "@/lib/mcp/tools/projects";
 
 describe("manage_projects", () => {
+  test("reads organization limits and entitlements and forwards zero to remove the default cap", async () => {
+    const calls: unknown[] = [];
+    const limits = {
+      default_project_max_concurrent_sessions: 12,
+      concurrent_sessions_used: 0,
+      concurrent_sessions_available: 28,
+    };
+    const entitlements = {
+      features: { vaults: { enabled: false } },
+      limits: { max_vaults: null },
+      plan: { id: "fixture" },
+    };
+    const { client, close } = await connectTestMcp(
+      registerProjectCapabilities,
+      {
+        organization: {
+          limits: {
+            retrieve: async () => limits,
+            update: async (
+              params: unknown,
+              options: { maxRetries: number },
+            ) => {
+              calls.push([params, options.maxRetries]);
+              return {
+                ...limits,
+                default_project_max_concurrent_sessions: null,
+              };
+            },
+          },
+          entitlements: { retrieve: async () => entitlements },
+        },
+      },
+      organizationWideAuthInfo(),
+    );
+    const call = (action: string, params = {}) =>
+      client.callTool({
+        name: "manage_projects",
+        arguments: { action, ...params },
+      });
+    try {
+      const tool = (await client.listTools()).tools.find(
+        ({ name }) => name === "manage_projects",
+      );
+      expect(
+        tool?.inputSchema.properties?.default_project_max_concurrent_sessions,
+      ).toMatchObject({
+        type: "integer",
+        minimum: 0,
+      });
+      expect(toolResultJSON(await call("get_org_limits"))).toEqual(limits);
+      expect(toolResultJSON(await call("get_entitlements"))).toMatchObject(
+        entitlements,
+      );
+      expect(
+        toolResultJSON(
+          await call("update_org_limits", {
+            default_project_max_concurrent_sessions: 0,
+          }),
+        ),
+      ).toMatchObject({ default_project_max_concurrent_sessions: null });
+      for (const args of [
+        {},
+        { default_project_max_concurrent_sessions: -1 },
+        { default_project_max_concurrent_sessions: 0, project: "unrelated" },
+      ]) {
+        expect((await call("update_org_limits", args)).isError).toBe(true);
+      }
+      expect(
+        (await call("get_entitlements", { project: "other" })).isError,
+      ).toBe(true);
+      expect(calls).toEqual([
+        [{ default_project_max_concurrent_sessions: 0 }, 0],
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("does not mutate organization limits from a project connection", async () => {
+    const { client, close } = await connectTestMcp(
+      registerProjectCapabilities,
+      {},
+    );
+    try {
+      const result = await client.callTool({
+        name: "manage_projects",
+        arguments: {
+          action: "update_org_limits",
+          default_project_max_concurrent_sessions: 0,
+        },
+      });
+      expect(result.isError).toBe(true);
+      expect(toolResultText(result)).toContain(
+        "requires an organization-wide connection",
+      );
+    } finally {
+      await close();
+    }
+  });
   test("forwards exact-name and search list filters with zero offset", async () => {
     const calls: unknown[] = [];
     const { client, close } = await connectTestMcp(

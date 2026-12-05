@@ -2,6 +2,7 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { browserCaptchaSolverSchema } from "@/lib/mcp/browser-config";
 import { createKernelClient } from "@/lib/mcp/kernel-client";
+import { authConnectionCreateStorageNote } from "@/lib/mcp/profile-storage";
 import {
   AuthLoginStartError,
   waitForAuthConnection,
@@ -75,7 +76,7 @@ export function registerAuthConnectionTools(server: McpServer) {
         profile_name: z
           .string()
           .describe(
-            "(create) profile to manage auth for. (list) filter by profile_name.",
+            "(create) profile to manage auth for; creates it if missing. only one connection per profile and domain. (list) filter by profile_name.",
           )
           .optional(),
         allowed_domains: z
@@ -721,7 +722,14 @@ export function registerAuthConnectionTools(server: McpServer) {
         if (error instanceof AuthLoginStartError) {
           return errorResponse(error.safeMessage);
         }
-        throwToolError("manage_auth_connections", params.action, error);
+        throwToolError(
+          "manage_auth_connections",
+          params.action,
+          error,
+          params.action === "create"
+            ? authConnectionCreateStorageNote(error)
+            : undefined,
+        );
       }
     },
   );

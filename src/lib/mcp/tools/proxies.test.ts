@@ -215,6 +215,49 @@ describe("manage_proxies", () => {
     }
   });
 
+  test("documents proxy-side resolution and explains custom checks without changing default checks", async () => {
+    const calls: unknown[] = [];
+    const proxyCheck = { ok: true };
+    const { client, close } = await connectTestMcp(registerProxyTools, {
+      proxies: {
+        check: async (id: string, params: unknown) => {
+          calls.push([id, params]);
+          return proxyCheck;
+        },
+      },
+    });
+    try {
+      const { tools } = await client.listTools();
+      expect(tools[0].inputSchema.properties?.check_url).toMatchObject({
+        description: expect.stringContaining(
+          "the proxy resolves hostnames; any literal ip must be public",
+        ),
+      });
+      const base = { action: "check", id_or_name: "prx_1" };
+      const url = "https://example.test";
+      const targeted = toolResultJSON(
+        await client.callTool({
+          name: "manage_proxies",
+          arguments: { ...base, check_url: url },
+        }),
+      );
+      expect(targeted).toMatchObject({
+        ...proxyCheck,
+        note: expect.stringContaining("do not update proxy health"),
+      });
+      const standard = toolResultJSON(
+        await client.callTool({ name: "manage_proxies", arguments: base }),
+      );
+      expect(standard).toEqual(proxyCheck);
+      expect(calls).toEqual([
+        ["prx_1", { url }],
+        ["prx_1", undefined],
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
   test("rejects id_or_name mixed with the legacy proxy_id", async () => {
     let calls = 0;
     const { client, close } = await connectTestMcp(registerProxyTools, {

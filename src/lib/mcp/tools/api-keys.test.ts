@@ -64,9 +64,13 @@ describe("manage_api_keys SDK parity", () => {
       expect(tool?.inputSchema.properties?.project_id).toMatchObject({
         description: expect.stringContaining('"org"'),
       });
-      expect(tool?.inputSchema.properties?.policy).toMatchObject({
-        description: expect.stringContaining("fully replaces"),
-      });
+      const policyDescription = (
+        tool?.inputSchema.properties?.policy as { description?: string }
+      )?.description;
+      expect(policyDescription).toContain("fully replaces");
+      expect(policyDescription).toContain("whole-component wildcards");
+      expect(policyDescription).toContain("api_keys:set_policy");
+      expect(policyDescription).toContain("api_keys:issue_beyond_expiry");
     } finally {
       await close();
     }
@@ -189,12 +193,12 @@ describe("manage_api_keys SDK parity", () => {
     });
   });
 
-  test("replaces an API key policy without requiring a rename", async () => {
+  test("forwards a wildcard policy unchanged and explains replacement", async () => {
     const calls: unknown[] = [];
     const policy = {
       statements: [
         {
-          action: "vaults:read",
+          action: "vaults:*",
           resource: "projects/proj_1/vaults/*",
           condition: {
             key: "source_ip",
@@ -217,6 +221,7 @@ describe("manage_api_keys SDK parity", () => {
 
     expect(result.isError).toBeFalsy();
     expect(calls).toEqual([["key_1", { policy }]]);
+    expect(JSON.stringify(result.content)).toContain("authorization cache");
   });
 
   test("forwards list/get filters including false and zero offsets", async () => {

@@ -116,19 +116,24 @@ describe("1Password vault credentials", () => {
       const descriptionOf = (name: string) =>
         tools.find((tool) => tool.name === name)?.description ?? "";
       const credentials = descriptionOf("manage_vault_credentials");
-      expect(credentials).toContain("two credential paths");
-      expect(credentials).toContain("ask the user which they prefer");
-      expect(credentials).toContain("KERNEL-hosted collection");
-      expect(credentials).toContain("1password brokered approval");
-      expect(credentials).toContain("never open, decode, or approve");
-      expect(credentials).toContain("where their login for the site lives");
-      expect(credentials).toContain("first list the vault");
-      expect(credentials).toContain("not shared-vault items or passkeys");
-      expect(credentials).toContain("not through mcp");
       expect(credentials).toContain(
-        "importing an access request already approved",
+        'first use manage_vault_items action "list"',
       );
-      expect(credentials).toContain("resolved credential references");
+      expect(credentials).toContain("ask the user to choose");
+      expect(credentials).toContain(
+        "is it saved in their own 1password, or would they rather enter it in a secure KERNEL form?",
+      );
+      expect(credentials).toContain("never choose the provider for them");
+      expect(credentials).toContain(
+        "personal, non-shared logins only, not passkeys",
+      );
+      expect(credentials).toContain("never open, decode, or approve");
+      expect(credentials).toContain(
+        "imported approvals and stored tokens are api-only",
+      );
+      expect(credentials).toContain(
+        "never ask for their keys, tokens or references in chat",
+      );
       expect(descriptionOf("manage_vaults")).toContain(
         "reuse an existing credential for the site first",
       );
@@ -816,31 +821,56 @@ describe("1Password vault credentials", () => {
       status: "fill_failed",
       error_code: "noActiveGrant",
       isError: true,
-      advice: "invoke 1pw_create_access_request on it",
+      advice:
+        'manage_vault_items action "invoke" with operation "1pw_create_access_request"',
     },
     {
       status: "fill_failed",
       error_code: "invalidToken",
       isError: true,
-      advice: "KERNEL already refreshed the token",
+      advice:
+        'manage_vault_credentials action "connect_account" with provider "1password"',
     },
     {
       status: "fill_failed",
       error_code: "integrationKeyInvalid",
       isError: true,
-      advice: "only with their explicit approval, invoke 1pw_disconnect",
+      advice:
+        'only with the owner\'s approval, use manage_vault_items action "invoke" with operation "1pw_disconnect"',
     },
     {
       status: "fill_failed",
       error_code: "extensionUnavailable",
       isError: true,
-      advice: "create a new browser with this vault attached",
+      advice: 'manage_browsers action "create" with this vault in vaults',
     },
     {
       status: "fill_unknown",
       error_code: "someFutureCode",
       isError: true,
       advice: "the form may have been filled or submitted",
+    },
+    ...[
+      "insufficientScope",
+      "permissionDenied",
+      "featureEntitlementMissing",
+    ].map((error_code) => ({
+      status: "fill_failed",
+      error_code,
+      isError: true,
+      advice: "filling again will not help",
+    })),
+    {
+      status: "fill_unknown",
+      error_code: "constructor",
+      isError: true,
+      advice: "unrecognized error code",
+    },
+    {
+      status: "fill_unknown",
+      error_code: "raw text must not be shared",
+      isError: true,
+      advice: "inspect the page to see the result",
     },
     {
       status: "fill_unknown",
@@ -874,10 +904,16 @@ describe("1Password vault credentials", () => {
         expect(body.result).toEqual({
           type: "1pw_fill",
           status,
-          ...(error_code && { error_code }),
+          ...(error_code &&
+            error_code !== "raw text must not be shared" && { error_code }),
         });
-        expect(body.guidance).toContain("not that login succeeded");
+        if (status === "fill_submitted") {
+          expect(body.guidance).toContain("not that login succeeded");
+        }
         expect(body.guidance).toContain(advice);
+        expect(JSON.stringify(body)).not.toContain(
+          "raw text must not be shared",
+        );
         expectNoReferences(result);
       } finally {
         await fixture.close();

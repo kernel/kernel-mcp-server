@@ -11,8 +11,10 @@ const NON_AUTH_TOOLSETS = [
   "browsers",
   "projects",
   "api_keys",
+  "audit_logs",
   "workload_identity",
   "browser_pools",
+  "telemetry_destinations",
   "config_registry",
   "browser_curl",
   "browser_files",
@@ -92,8 +94,10 @@ const EXPECTED_ANNOTATIONS: Record<string, [boolean, boolean, boolean]> = {
   manage_browsers: [false, true, false],
   manage_projects: [false, true, false],
   manage_api_keys: [false, true, false],
+  list_audit_logs: [true, false, false],
   manage_workload_identity: [false, true, true],
   manage_browser_pools: [false, true, false],
+  manage_telemetry_destinations: [false, true, true],
   manage_browser_files: [false, true, false],
   manage_config_registry: [false, true, true],
   browser_curl: [false, true, true],
@@ -162,7 +166,7 @@ describe("MCP Apps additive registration", () => {
         "manage_auth_connections",
       ]);
       expect(base.appTools).toEqual([]);
-      expect(base.resources).toEqual([]);
+      expect(base.resources).toEqual(["kernel-mcp"]);
 
       const withApps = await captureRegistration(true);
       expect(withApps.legacyTools).toEqual([
@@ -173,7 +177,10 @@ describe("MCP Apps additive registration", () => {
         "open_auth_login",
         "begin_auth_login",
       ]);
-      expect(withApps.resources).toEqual(["kernel-managed-auth-login"]);
+      expect(withApps.resources).toEqual([
+        "kernel-mcp",
+        "kernel-managed-auth-login",
+      ]);
     } finally {
       if (previous === undefined) {
         delete process.env.KERNEL_MCP_DISABLED_TOOLSETS;
@@ -265,7 +272,7 @@ describe("MCP toolset allowlist", () => {
         "browser_repl",
       ]);
       expect(registration.appTools).toEqual([]);
-      expect(registration.resources).toEqual([]);
+      expect(registration.resources).toEqual(["kernel-mcp"]);
     } finally {
       if (previousEnabled === undefined) {
         delete process.env.KERNEL_MCP_ENABLED_TOOLSETS;

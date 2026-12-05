@@ -6,6 +6,7 @@ import {
   browserExtensionsSchema,
   buildBrowserCreateConfig,
   buildBrowserUpdateConfig,
+  standbyIdleTimeoutSchema,
   type BrowserConfigResult,
 } from "@/lib/mcp/browser-config";
 import {
@@ -18,6 +19,7 @@ import {
   registerJsonResourceTemplate,
 } from "@/lib/mcp/resource-templates";
 import {
+  apiErrorCode,
   errorResponse,
   jsonResponse,
   paginatedJsonResponse,
@@ -39,6 +41,7 @@ import {
   proxyRoutesError,
   proxyRoutesSchema,
 } from "@/lib/mcp/network-config";
+import { profileLoadErrorNote } from "@/lib/mcp/profile-storage";
 import { proxyConfigError, proxyConfigSchema } from "@/lib/mcp/proxy-config";
 import {
   projectForOperation,
@@ -263,10 +266,20 @@ const maxRawTelemetryEvents = 5;
 const maxRawTelemetryResponseBytes = 1024 * 1024;
 const saveProfileTimeoutMs = 190_000;
 const controlLiveViewDefaultTtlSeconds = 86_400;
+const browserBandwidthNote =
+  "browser responses do not include bandwidth limits.";
 const saveProfileNote =
   "the browser restarted: reconnect cdp and playwright clients, start a new webdriver session, and expect restored tabs to have reloaded without in-memory page state. caches, service worker storage, and google drive indexeddb data are omitted from the saved profile but remain in the running browser. a successful save restarts timeout_seconds. browsers already using this profile keep their in-memory state; pools with refresh_on_profile_update replace idle sessions from the new snapshot, and other browsers use it when they next load the profile. among overlapping save_profile calls to the same profile, the most recently started wins even if an earlier call finishes later; an automatic session-end save with save_profile_changes is ordered against them by finish time.";
-const saveProfileErrorNote =
-  "a browser_busy conflict is temporary; retry the call. browser_lease_changed (a pooled browser was released or reacquired after the call began) and browser_not_active (the browser is no longer running) are not retryable against that browser. save_profile waits up to 190 seconds and is not retried automatically; after a timeout the save may still finish, so check the profile before calling again. a failed save leaves timeout_seconds unchanged.";
+function saveProfileErrorNote(error: unknown) {
+  const code = error instanceof APIError ? apiErrorCode(error) : undefined;
+  if (code === "unsupported_profile_storage") {
+    return 'profiles in the organization\'s own bucket (including new profiles that would use it) cannot be saved from a running browser. use manage_browsers action "create" with the profile and save_profile_changes=true to save changes at session end.';
+  }
+  if (code === "profile_storage_unavailable") {
+    return "the new profile would use the organization's own bucket, and that storage is paused.";
+  }
+  return "a browser_busy conflict is temporary; retry the call. browser_lease_changed (a pooled browser was released or reacquired after the call began) and browser_not_active (the browser is no longer running) are not retryable against that browser. save_profile waits up to 190 seconds and is not retried automatically; after a timeout the save may still finish, so check the profile before calling again. a failed save leaves timeout_seconds unchanged.";
+}
 
 function rawTelemetryPageError(items: TelemetryEnvelope[]) {
   for (const { event } of items) {
@@ -536,7 +549,7 @@ export function registerBrowserCapabilities(
     "manage_browsers",
     {
       description:
-        'manage the browser sessions that every web task runs in, and their archived telemetry. once a session exists, drive it with webmcp, browser_repl, execute_playwright_code, or computer_action, preferring the first that can carry the current step. use "list" to choose an existing session, "create" before browser control, "update" to change supported session settings, "get" for full details and optional provisional browser-session usage cost, "get_telemetry" to diagnose active or deleted sessions, "create_live_view" to mint a read or control live-view url for a headful browser, "save_profile" to snapshot a running session to a profile without ending it, and "delete" when finished. live view urls are bearer credentials that cannot be revoked before they expire. save_profile restarts the browser: cdp, playwright, and webdriver connections close and tabs reload, so call it at a stable point, such as right after a login completes. live sessions can be addressed by id or by the name given at creation or set on update; deleted sessions only by id. get_telemetry compacts events by default; set compact=false with explicit categories and a limit of at most 5 when raw headers, request data, response bodies, or other omitted fields are needed.',
+        'manage browser sessions: "create" a browser, "update" live settings, "list" sessions, "get" for full details and optional provisional browser-session usage cost, "get_telemetry" to diagnose a session, "create_live_view" to mint a read or control live-view url, "save_profile" to snapshot and restart a browser without ending the session, or "delete" when finished. for browser control, first use webmcp action "list" with session_id to find site tools, then if needed browser_repl or execute_playwright_code with session_id and code, or computer_action with session_id and actions.',
       inputSchema: z.strictObject(
         {
           ...projectSelectionInputSchema(),
@@ -577,7 +590,7 @@ export function registerBrowserCapabilities(
           query: z
             .string()
             .describe(
-              "(list) text filter matched against session name, session id, profile name or id, proxy id, or pool name.",
+              "(list) search by name, session id, profile name or id, proxy id, or pool name.",
             )
             .optional(),
           start_url: z
@@ -637,7 +650,7 @@ export function registerBrowserCapabilities(
             })
             .strict()
             .describe(
-              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what sites see. macos is unavailable (platform_unavailable), headful, and us-east-only; headless=true, memory, gpu, video_memory, profile_id/profile_name, location, reported browser settings, or another region returns unsupported_configuration with unsupported_fields.",
+              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what a linux browser reports to sites. macos requires an active paid start-up or enterprise plan, runs headful in us-east only, and can fail with platform_unavailable if no capacity is configured. headless=true, memory, gpu, video_memory, profile_id/profile_name, reported browser settings, bandwidth, standby_idle_timeout_seconds, or another region returns unsupported_configuration with unsupported_fields. locale and timezone overrides do not change placement.",
             )
             .optional(),
           headless: z
@@ -668,6 +681,12 @@ export function registerBrowserCapabilities(
               "(create) automatic captcha handling for authorized site access. disabled by default and does not select a proxy; omitted proxy uses direct egress unless the deprecated compatibility setting is true.",
             )
             .optional(),
+          captcha_solver_enabled: z
+            .boolean()
+            .describe(
+              "(update) toggle automatic captcha handling immediately, without restarting or interrupting the page. available only on browsers launched with automatic captcha handling and on macos browsers. omit to leave unchanged.",
+            )
+            .optional(),
           stealth: z
             .boolean()
             .describe(
@@ -689,6 +708,11 @@ export function registerBrowserCapabilities(
               "(create) inactivity timeout in seconds (max 259200 = 72h). default 60.",
             )
             .optional(),
+          standby_idle_timeout_seconds: standbyIdleTimeoutSchema
+            .describe(
+              "(create, update) seconds after the last cdp, webdriver, or live-view connection closes before standby (10-300). shorter waits reduce billed idle time for bursty workloads; longer waits keep the browser awake between connections. unsupported on gpu and macos browsers. (create) omit for the platform default. (update) omit to keep the current value; a pooled browser resets to the platform default on release.",
+            )
+            .optional(),
           start_replay: z
             .boolean()
             .describe(
@@ -701,14 +725,14 @@ export function registerBrowserCapabilities(
             .max(255)
             .regex(/^[a-zA-Z0-9._-]{1,255}$/)
             .describe(
-              "(create, update) profile name to load saved cookies/logins. (save_profile) destination profile name to overwrite, or create when no matching profile exists in the browser project; saving does not attach it or change save_profile_changes. must be 1-255 letters, digits, '.', '_' or '-'; cannot use with profile_id.",
+              "(create, update) profile name to load saved cookies/logins. (save_profile) destination name to overwrite or create when no matching profile exists in the project. save at a stable point: tabs reload and connections close. saving does not attach it or change save_profile_changes. 1-255 letters, digits, '.', '_' or '-'; cannot use with profile_id.",
             )
             .optional(),
           profile_id: z
             .string()
             .min(1)
             .describe(
-              "(create, update) existing profile id to load. (save_profile) existing destination profile id to overwrite; saving does not attach it or change save_profile_changes. cannot use with profile_name.",
+              "(create, update) existing profile id to load. (save_profile) existing destination profile id to overwrite. save at a stable point: tabs reload and connections close. saving does not attach it or change save_profile_changes. cannot use with profile_name.",
             )
             .optional(),
           save_profile_changes: z
@@ -760,6 +784,37 @@ export function registerBrowserCapabilities(
             })
             .describe(
               "(create, update) network settings for the browser session. update can only change allowed_hosts.",
+            )
+            .optional(),
+          bandwidth: z
+            .strictObject({
+              download_mbps: z
+                .number()
+                .int()
+                .min(1)
+                .max(300)
+                .describe(
+                  "download limit from the internet to the browser, in mbps.",
+                )
+                .optional(),
+              upload_mbps: z
+                .number()
+                .int()
+                .min(1)
+                .max(300)
+                .describe(
+                  "upload limit from the browser to the internet, in mbps.",
+                )
+                .optional(),
+            })
+            .refine(
+              ({ download_mbps, upload_mbps }) =>
+                download_mbps !== undefined || upload_mbps !== undefined,
+              "bandwidth requires download_mbps or upload_mbps.",
+            )
+            .meta({ minProperties: 1 })
+            .describe(
+              "(create, update) set one or both network limits (1-300 mbps each). omit a direction to leave it unchanged; 300 restores its default. unsupported on macos. (create) omit bandwidth for default limits. (update) omit bandwidth to keep current limits; unsupported on pool browsers.",
             )
             .optional(),
           disable_default_proxy: z
@@ -833,7 +888,9 @@ export function registerBrowserCapabilities(
             .optional(),
           status: z
             .enum(["active", "deleted", "all"])
-            .describe('(list) filter by status. default "active".')
+            .describe(
+              '(list) default "active" searches all active sessions. "deleted" and "all" limit query and tags matches to sessions created in the last 24 hours, including active sessions in "all".',
+            )
             .optional(),
           include_deleted: z
             .boolean()
@@ -930,7 +987,7 @@ export function registerBrowserCapabilities(
           live_view_scope: z
             .enum(["read", "control"])
             .describe(
-              "(create_live_view) read shows the browser without accepting input; control also lets the viewer drive it. defaults to read.",
+              "(create_live_view) headful only. read (default) allows viewing; control also allows input. both urls are bearer credentials that cannot be revoked before expiry; share only privately with the intended user.",
             )
             .optional(),
           live_view_ttl_seconds: z
@@ -976,13 +1033,31 @@ export function registerBrowserCapabilities(
             "error: platform is creation-only; use a new browser to change the host operating system.",
           );
         }
+        if (params.action !== "create" && params.action !== "update") {
+          if (params.bandwidth !== undefined) {
+            return errorResponse(
+              "error: bandwidth applies only to create and update.",
+            );
+          }
+          if (params.standby_idle_timeout_seconds !== undefined) {
+            return errorResponse(
+              "error: standby_idle_timeout_seconds applies only to create and update.",
+            );
+          }
+        }
         if (params.action !== "get" && params.include_cost !== undefined) {
           return errorResponse("error: include_cost applies only to get.");
         }
         if (params.action !== "create" && params.captcha_solver !== undefined) {
           return errorResponse(
-            "error: captcha_solver is creation-only for a browser session.",
+            "error: captcha_solver is creation-only; use captcha_solver_enabled for update.",
           );
+        }
+        if (
+          params.action !== "update" &&
+          params.captcha_solver_enabled !== undefined
+        ) {
+          return errorResponse("error: captcha_solver_enabled is update-only.");
         }
         if (
           params.stealth === true &&
@@ -1096,6 +1171,11 @@ export function registerBrowserCapabilities(
               createParams.region = params.region;
             if (params.timeout_seconds !== undefined)
               createParams.timeout_seconds = params.timeout_seconds;
+            if (params.standby_idle_timeout_seconds !== undefined)
+              createParams.standby_idle_timeout_seconds =
+                params.standby_idle_timeout_seconds;
+            if (params.bandwidth !== undefined)
+              createParams.bandwidth = params.bandwidth;
             if (params.start_replay !== undefined)
               createParams.start_replay = params.start_replay;
             if (params.kiosk_mode !== undefined)
@@ -1163,6 +1243,9 @@ export function registerBrowserCapabilities(
             return jsonResponse({
               browser,
               ...(videoMemoryWarning && { warning: videoMemoryWarning }),
+              ...(params.bandwidth !== undefined && {
+                note: browserBandwidthNote,
+              }),
               next_actions: browserSessionNextActions(browser.session_id),
               ...(sshPortForwarding && {
                 ssh_port_forwarding: sshPortForwarding,
@@ -1184,6 +1267,15 @@ export function registerBrowserCapabilities(
               );
             }
             const updateParams: BrowserUpdateParams = {};
+            if (params.standby_idle_timeout_seconds !== undefined)
+              updateParams.standby_idle_timeout_seconds =
+                params.standby_idle_timeout_seconds;
+            if (params.bandwidth !== undefined)
+              updateParams.bandwidth = params.bandwidth;
+            if (params.captcha_solver_enabled !== undefined) {
+              updateParams.captcha_solver_enabled =
+                params.captcha_solver_enabled;
+            }
             if (params.proxy !== undefined) updateParams.proxy = params.proxy;
             if (params.disable_default_proxy !== undefined) {
               updateParams.disable_default_proxy = params.disable_default_proxy;
@@ -1236,6 +1328,9 @@ export function registerBrowserCapabilities(
               return errorResponse("failed to update browser session");
             return jsonResponse({
               browser,
+              ...(params.bandwidth !== undefined && {
+                note: browserBandwidthNote,
+              }),
               next_actions: browserSessionNextActions(browser.session_id),
             });
           }
@@ -1394,8 +1489,19 @@ export function registerBrowserCapabilities(
         }
       } catch (error) {
         const note = [
-          params.action === "save_profile" ? saveProfileErrorNote : undefined,
+          params.action === "save_profile"
+            ? saveProfileErrorNote(error)
+            : undefined,
+          params.action === "create" || params.action === "update"
+            ? profileLoadErrorNote(error)
+            : undefined,
           browserUnsupportedFieldsNote(error),
+          params.action === "update" &&
+          params.bandwidth !== undefined &&
+          error instanceof APIError &&
+          error.status === 409
+            ? "if the browser could not apply the bandwidth change right now, retry later."
+            : undefined,
         ]
           .filter((value): value is string => value !== undefined)
           .join(" ");

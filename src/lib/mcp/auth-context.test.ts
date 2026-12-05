@@ -24,7 +24,7 @@ function response({
   effectiveProjectId = null,
 }: {
   method?: "api_key" | "jwt";
-  source?: "api_key" | "oauth" | "dashboard";
+  source?: "api_key" | "oauth" | "dashboard" | "vercel";
   principalType?: "api_key" | "service_account" | "user";
   principalId?: string;
   credentialProjectId?: string | null;
@@ -107,6 +107,29 @@ describe("resolveMcpConnectionContext", () => {
       userId: null,
     });
     expect(JSON.stringify(analytics)).not.toContain("key_sensitive");
+  });
+
+  test("accepts the SDK's Vercel auth source without changing scope resolution", async () => {
+    const context = expectResolved(
+      await resolveMcpConnectionContext({
+        token: "test-token",
+        dependencies: dependencies(
+          response({
+            method: "jwt",
+            source: "vercel",
+            principalType: "user",
+            credentialProjectId: "proj_marketplace",
+            effectiveProjectId: "proj_marketplace",
+          }),
+        ),
+      }),
+    );
+    expect(context.authContext.authentication.source).toBe("vercel");
+    expect(context.scope).toMatchObject({
+      kind: "project",
+      projectId: "proj_marketplace",
+      source: "credential",
+    });
   });
 
   test("normalizes project-scoped API-key scope", async () => {

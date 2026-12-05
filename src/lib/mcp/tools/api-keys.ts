@@ -78,7 +78,7 @@ export function registerAPIKeyCapabilities(
           .optional(),
         policy: apiKeyPolicySchema
           .describe(
-            "(create, update) allow statements for a scoped key; unlisted access is denied and resources use projects/{project_id}/{kind}/{id}, with wildcards allowed. update fully replaces permissions without changing the secret; omit to keep them, and do not pass null. new requests see the replacement after the authorization cache; condition mismatches return 403 and audit the client address.",
+            '(create, update) allow statements for a scoped key; omitted grants are denied. resources use projects/{project_id}/{kind}/{id} and allow wildcards. update fully replaces the policy without changing the key; requires api_keys:set_policy. omit to keep it; null is invalid. action can use whole-component wildcards: "browsers:*" for all browsers actions, "*:delete" for deletion actions the resource supports, or "*:*" for all its actions. partial wildcards and bare "*" are invalid. saved policies list concrete actions, not future additions; grant api_keys:issue_beyond_expiry explicitly.',
           )
           .optional(),
         expire_in_days: z
@@ -297,7 +297,14 @@ export function registerAPIKeyCapabilities(
               ...(params.name !== undefined && { name: params.name }),
               ...(params.policy !== undefined && { policy: params.policy }),
             });
-            return jsonResponse(apiKey);
+            return jsonResponse(
+              params.policy === undefined
+                ? apiKey
+                : {
+                    ...apiKey,
+                    note: "new requests see a replaced policy after the authorization cache refreshes. mismatched conditions deny access and log the client address in the audit trail.",
+                  },
+            );
           }
           case "rotate": {
             if (!params.api_key_id) {
