@@ -495,7 +495,7 @@ describe("resolveMcpConnectionContext", () => {
   });
 
   test("keeps each answer the Kernel API gives about a credential distinct", async () => {
-    for (const status of [401, 403, 404] as const) {
+    for (const status of [401, 404] as const) {
       expect(
         await resolveMcpConnectionContext({
           token: "credential",
@@ -503,6 +503,18 @@ describe("resolveMcpConnectionContext", () => {
         }),
       ).toEqual({ status: "rejected", statusCode: status });
     }
+    expect(
+      await resolveMcpConnectionContext({
+        token: "credential",
+        dependencies: rejection(403),
+      }),
+    ).toEqual({
+      status: "rejected",
+      statusCode: 403,
+      description:
+        "This credential is not scoped to the requested Kernel project",
+      challenge: null,
+    });
   });
 
   test("treats retryable statuses as unavailable and keeps the upstream status", async () => {

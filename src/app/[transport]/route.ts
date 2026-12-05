@@ -12,6 +12,8 @@ import {
   isNativeOAuthCredential,
 } from "@/lib/native-oauth";
 import { oauthResourceMetadataUrl } from "@/lib/oauth-discovery";
+import { bearerChallenge, mcpScopeChallenge } from "@/lib/scope-challenge";
+import { returnScopeChallenges } from "@/lib/mcp/scope-challenge-results";
 import {
   captureMcpConnectionScopeFailure,
   flushMcpAnalytics,
@@ -132,7 +134,11 @@ function createAuthErrorResponse(
   description: string = "Missing or invalid access token",
 ): Response {
   return errorResponse(401, error, description, {
-    "WWW-Authenticate": `Bearer realm="OAuth", error="${error}", error_description="${description}", resource_metadata="${oauthResourceMetadataUrl(req)}"`,
+    "WWW-Authenticate": bearerChallenge({
+      error,
+      description,
+      resourceMetadataUrl: oauthResourceMetadataUrl(req),
+    }),
   });
 }
 
@@ -150,14 +156,23 @@ export function connectionScopeFailureResponse(
   if (failure.status === "rejected") {
     switch (failure.statusCode) {
       case 403:
+        // Only a refusal that signing in again can fix carries a challenge;
+        // any other would send the client through consent in a loop.
         return errorResponse(
           403,
           "insufficient_scope",
-          failure.description ??
-            "This credential is not scoped to the requested Kernel project",
-          {
-            "WWW-Authenticate": `Bearer realm="OAuth", error="insufficient_scope"`,
-          },
+          failure.description,
+          failure.challenge
+            ? {
+                "WWW-Authenticate": mcpScopeChallenge(
+                  {
+                    scope: failure.challenge.scope,
+                    description: failure.description,
+                  },
+                  oauthResourceMetadataUrl(req),
+                ),
+              }
+            : {},
         );
       case 404:
         return errorResponse(
@@ -186,6 +201,7 @@ const handler = createMcpHandler(({ authInfo }) => {
     { name, version },
     { instructions: MCP_SERVER_INSTRUCTIONS },
   );
+  returnScopeChallenges(server);
   instrumentMcpAnalytics(server);
   registerMcpCapabilities(server, {
     mcpApps: authInfo?.extra?.mcpApps === true,

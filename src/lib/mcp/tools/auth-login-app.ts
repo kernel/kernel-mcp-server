@@ -19,7 +19,8 @@ import {
   validateAuthLoginInput,
 } from "@/lib/mcp/tools/managed-auth-state";
 import { managedAuthBrowserTelemetrySchema } from "@/lib/mcp/tools/managed-auth-telemetry";
-import { errorResponse } from "@/lib/mcp/responses";
+import { errorResponse, throwToolError } from "@/lib/mcp/responses";
+import { scopeChallengeOf } from "@/lib/scope-challenge";
 import {
   DEPRECATED_TOOL_PARAMS,
   deprecatedParamConflict,
@@ -159,6 +160,20 @@ function inputFromParams(params: AuthLoginParams): AuthLoginInput {
   };
 }
 
+// A refusal signing in again can fix keeps the API error, so the tool result
+// carries its challenge (see returnScopeChallenges) instead of retry text.
+function throwIfScopeChallenged(tool: string, mode: string, error: unknown) {
+  if (scopeChallengeOf(error)) {
+    throwToolError(
+      tool,
+      mode,
+      error,
+      undefined,
+      "managed authentication needs a permission this connection lacks.",
+    );
+  }
+}
+
 export function registerAuthLoginApp(server: McpServer) {
   const resourceMeta = managedAuthResourceMeta();
 
@@ -264,6 +279,7 @@ export function registerAuthLoginApp(server: McpServer) {
           },
         };
       } catch (error) {
+        throwIfScopeChallenged("open_auth_login", input.mode, error);
         return errorResponse(
           error instanceof AuthLoginStartError
             ? error.safeMessage
@@ -358,6 +374,7 @@ export function registerAuthLoginApp(server: McpServer) {
           },
         };
       } catch (error) {
+        throwIfScopeChallenged("begin_auth_login", input.mode, error);
         return errorResponse(
           error instanceof AuthLoginStartError
             ? error.safeMessage
