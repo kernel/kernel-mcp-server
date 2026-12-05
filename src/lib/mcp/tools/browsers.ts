@@ -33,6 +33,7 @@ import {
   DEPRECATED_TOOL_PARAMS,
   deprecatedParamConflict,
   removedParamMessage,
+  strictToolInputObject,
 } from "@/lib/mcp/deprecated-params";
 import {
   allowedHostsDescription,
@@ -550,7 +551,7 @@ export function registerBrowserCapabilities(
     {
       description:
         'manage browser sessions: "create" a browser, "update" live settings, "list" sessions, "get" for full details and optional provisional browser-session usage cost, "get_telemetry" to diagnose a session, "create_live_view" to mint a read or control live-view url, "save_profile" to snapshot and restart a browser without ending the session, or "delete" when finished. for browser control, first use webmcp action "list" with session_id to find site tools, then if needed browser_repl or execute_playwright_code with session_id and code, or computer_action with session_id and actions.',
-      inputSchema: z.strictObject(
+      inputSchema: strictToolInputObject("manage_browsers")(
         {
           ...projectSelectionInputSchema(),
           action: z
@@ -743,7 +744,7 @@ export function registerBrowserCapabilities(
             .optional(),
           proxy: proxyConfigSchema()
             .describe(
-              "(create, update) egress with exactly one of id, name, or mode. selection does not change automatic captcha handling. direct forces direct egress; default uses KERNEL's compatibility proxy when handling is enabled, otherwise direct. omit on create for direct egress unless the deprecated compatibility setting is true, and on update to keep current egress. cannot combine with proxy_id or disable_default_proxy.",
+              "(create, update) egress with exactly one of id, name, or mode. selection does not change automatic captcha handling. direct forces direct egress; default uses KERNEL's compatibility proxy when handling is enabled, otherwise direct. omit on create for direct egress unless the deprecated compatibility setting is true, and on update to keep current egress.",
             )
             .optional(),
           proxy_id: z

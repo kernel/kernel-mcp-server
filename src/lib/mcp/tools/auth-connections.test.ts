@@ -125,7 +125,9 @@ describe("manage_auth_connections programmatic surface", () => {
       const tool = (await client.listTools()).tools.find(
         ({ name }) => name === "manage_auth_connections",
       );
-      const browserTelemetry = tool?.inputSchema.properties?.browser_telemetry;
+      const browser = tool?.inputSchema.properties?.browser as
+        | { properties?: Record<string, unknown> }
+        | undefined;
       expect(tool?.inputSchema.properties?.hitl).toMatchObject({
         description: expect.stringContaining("AWAITING_HUMAN_INTERVENTION"),
       });
@@ -143,7 +145,7 @@ describe("manage_auth_connections programmatic surface", () => {
         });
       }
 
-      expect(browserTelemetry).toBeDefined();
+      expect(browser?.properties?.telemetry).toBeDefined();
       expect(JSON.stringify(tool?.inputSchema)).not.toContain('"$ref"');
     } finally {
       await close();

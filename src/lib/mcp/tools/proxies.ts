@@ -12,7 +12,7 @@ import {
   throwToolError,
 } from "@/lib/mcp/responses";
 import { paginationParams } from "@/lib/mcp/schemas";
-import { objectRejectingRemovedParams } from "@/lib/mcp/deprecated-params";
+import { toolInputObject } from "@/lib/mcp/deprecated-params";
 import {
   projectForOperation,
   projectSelectionInputSchema,
@@ -80,7 +80,7 @@ export function registerProxyTools(
     {
       description:
         'manage proxy configurations for routing browser traffic. use "create" to add a proxy, "list" to see proxies, "get" to retrieve one by id or exact name, "rename" to change its name, "move" to move an isp proxy to another reserved exit ip, "check" to test connectivity, or "delete" to remove one. organizations with reserved isp allocations can use "list_reserved_ips" and "get_reserved_ip" to inspect organization-wide addresses; scoped keys need project- or organization-wide proxies:read, not an individual-proxy grant. excluded addresses remain listed but cannot be assigned. names are not unique, so ids are the stable selector for writes. moving probes the new endpoint before changing anything; live browsers move new connections within seconds while established connections drain. choose a proxy type that fits the workload and target-site terms.',
-      inputSchema: objectRejectingRemovedParams("manage_proxies")({
+      inputSchema: toolInputObject("manage_proxies")({
         ...projectSelectionInputSchema(),
         action: z
           .enum([
