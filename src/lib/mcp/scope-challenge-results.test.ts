@@ -27,13 +27,14 @@ function forbidden(headers: Record<string, string>) {
 }
 
 describe("tool calls the API refuses", () => {
-  async function callTool(error: unknown) {
+  async function callTool(error: unknown, { direct = false } = {}) {
     const server = new McpServer({ name: "test", version: "0.0.0" });
     returnScopeChallenges(server);
     server.registerTool(
       "manage_profiles",
       { inputSchema: z.object({}) },
       async () => {
+        if (direct) throw error;
         throwToolError("manage_profiles", "create", error);
       },
     );
@@ -116,25 +117,11 @@ describe("tool calls the API refuses", () => {
   });
 
   test("carry the challenge of an API error a tool throws directly", async () => {
-    let registered: ((...params: unknown[]) => Promise<unknown>) | undefined;
-    const server = {
-      registerTool: (_name: string, _config: unknown, callback: never) => {
-        registered = callback;
-      },
-    } as unknown as McpServer;
-    returnScopeChallenges(server);
-    server.registerTool(
-      "manage_profiles",
-      { inputSchema: z.object({}) },
-      async () => {
-        throw forbidden({ "WWW-Authenticate": API_CHALLENGE });
-      },
+    const result = await callTool(
+      forbidden({ "WWW-Authenticate": API_CHALLENGE }),
+      { direct: true },
     );
-    const result = (await registered!({}, {})) as {
-      isError: boolean;
-      _meta: Record<string, string[]>;
-    };
     expect(result.isError).toBe(true);
-    expect(result._meta["mcp/www_authenticate"]).toEqual([MCP_CHALLENGE]);
+    expect(result._meta).toEqual({ "mcp/www_authenticate": [MCP_CHALLENGE] });
   });
 });
