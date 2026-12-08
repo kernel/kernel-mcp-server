@@ -72,7 +72,7 @@ const definition = z
     value: text()
       .optional()
       .describe(
-        "optional initial value. omit secrets for private human collection; totp uses a generator seed and passkey uses a json-encoded fido cxf passkey object. neither accepts a current code or hosted form input. to create a passkey on a website, leave an optional passkey field empty and use register_passkey.",
+        "optional initial value. omit secrets for private human collection; totp uses a generator seed and passkey uses a json-encoded fido cxf passkey object. neither accepts a current code; passkeys have no form input. to create a passkey on a website, leave an optional passkey field empty and use register_passkey.",
       ),
   })
   .strict()
@@ -217,7 +217,7 @@ const updateSpec = z
         "field names must be unique.",
       )
       .describe(
-        "field definitions to append after removals. set values for added fields in fields in the same update; a required totp or passkey field needs a value there. an optional empty passkey field can be populated later with register_passkey.",
+        "field definitions to append after removals. set values for added fields in fields in the same update; only a required passkey field needs a value there. an optional empty passkey field can be populated later with register_passkey.",
       )
       .optional(),
     fields: z
@@ -239,11 +239,7 @@ const updateSpec = z
   )
   .refine((spec) =>
     (spec.add_fields ?? []).every((field) => {
-      if (
-        field.required === false ||
-        (field.type !== "totp" && field.type !== "passkey")
-      )
-        return true;
+      if (field.required === false || field.type !== "passkey") return true;
       const value = spec.fields?.[field.name]?.value;
       return typeof value === "string" && value.length > 0;
     }),

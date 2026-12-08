@@ -635,6 +635,44 @@ describe("MCP credential flow", () => {
     }
   });
 
+  test("adds a required totp field without a value for the form to collect", async () => {
+    const response = {
+      ...ready,
+      version: 3,
+      spec: {
+        description: "Example",
+        fields: [
+          ...spec.fields,
+          { name: "totp", type: "totp", required: true, sensitive: true },
+        ],
+      },
+      state: {
+        status: "pending_collection",
+        fields: { ...ready.state.fields, totp: { has_value: false } },
+      },
+    };
+    const fixture = await connectVaultTest([Response.json(response)]);
+    try {
+      const update = {
+        add_fields: [{ name: "totp", type: "totp", required: true }],
+      };
+      const result = await fixture.call("manage_vault_credentials", {
+        ...target,
+        action: "update",
+        version: 2,
+        spec: update,
+      });
+      expect(result.isError).toBeUndefined();
+      expect(fixture.requests[0].body).toEqual({
+        type: "credential",
+        version: 2,
+        spec: update,
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("redacts supplied initial values even if echoed in metadata", async () => {
     const secret = "private-password-value";
     const fixture = await connectVaultTest([
