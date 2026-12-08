@@ -8,7 +8,7 @@ import { tmpdir } from "node:os";
 import { extname, join, resolve } from "node:path";
 
 const SKILLS_REPOSITORY = "https://github.com/kernel/skills.git";
-const SKILLS_COMMIT = "c252649b17fc407499978ef076d2ae22ce913cc5";
+const SKILLS_COMMIT = "c8d7f1f875ab3d75436c03e35e87f2d59368fb04";
 // Skill directories in the repository. Each is served at skill://<dir name>/.
 const SKILL_DIRECTORIES = ["skills/kernel-mcp"];
 
