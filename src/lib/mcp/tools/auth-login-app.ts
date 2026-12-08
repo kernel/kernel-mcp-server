@@ -24,7 +24,7 @@ import { scopeChallengeOf } from "@/lib/scope-challenge";
 import {
   DEPRECATED_TOOL_PARAMS,
   deprecatedParamConflict,
-  toolInputObject,
+  objectRejectingRemovedParams,
 } from "@/lib/mcp/deprecated-params";
 import { proxyConfigSchema } from "@/lib/mcp/proxy-config";
 import {
@@ -57,7 +57,7 @@ export function managedAuthResourceMeta() {
 const authLoginInputSchema = (
   toolName: "open_auth_login" | "begin_auth_login",
 ) =>
-  toolInputObject(toolName)({
+  objectRejectingRemovedParams(toolName)({
     ...projectSelectionInputSchema(),
     mode: z.enum(["new_login", "reauth"]),
     connection_id: z.string().min(1).optional(),

@@ -19,7 +19,7 @@ import { paginationParams } from "@/lib/mcp/schemas";
 import {
   DEPRECATED_TOOL_PARAMS,
   deprecatedParamConflict,
-  toolInputObject,
+  objectRejectingRemovedParams,
 } from "@/lib/mcp/deprecated-params";
 import { proxyConfigError, proxyConfigSchema } from "@/lib/mcp/proxy-config";
 import {
@@ -48,7 +48,7 @@ export function registerAuthConnectionTools(server: McpServer) {
     {
       description:
         'manage reusable authenticated profiles for third-party websites. before a browser task that needs a user account, call "list" with the exact domain_filter and inspect every page. if one relevant connection is authenticated, create the browser with its profile_name. if multiple relevant accounts exist, ask the user which one to use. if authentication is needed and open_auth_login is available, prefer that secure app so credentials and mfa never enter chat: a direct user request to log in is already consent; if login is only discovered incidentally, ask first. for a new app login, choose a concise stable profile name derived from the service unless the user specified one. the programmatic actions remain available for every client: "create" or "update" a connection, "login" to start a hosted flow, "submit" fields or choices, "get" status, inspect the "timeline", "delete", or "wait" for completion. prefer interaction_id with canonical field_values or selected_choice_id when the connection returns fields or choices. when hitl is enabled and get returns flow_step=AWAITING_HUMAN_INTERVENTION, have the person complete the challenge in live_view_url, then submit the returned human_intervention choice. reauthentication never pauses for this step. after authentication, resume the original task with manage_browsers using the verified profile_name.',
-      inputSchema: toolInputObject("manage_auth_connections")({
+      inputSchema: objectRejectingRemovedParams("manage_auth_connections")({
         ...projectSelectionInputSchema(),
         action: z
           .enum([

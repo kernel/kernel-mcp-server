@@ -1,3 +1,7 @@
+import type {
+  McpServer,
+  StandardSchemaWithJSON,
+} from "@modelcontextprotocol/server";
 import { z } from "zod";
 
 // Retiring a tool param takes three steps, about a month apart:
@@ -75,71 +79,79 @@ export function removedParamMessage(
     : undefined;
 }
 
-// Leaves the tool's hidden params out of its advertised JSON schema. Validation
-// still uses the full schema, so calls that send them keep working.
-function withoutHiddenParams<Schema extends z.ZodType>(
-  toolName: string,
-  schema: Schema,
-): Schema {
-  const hidden = new Set<string>(
-    Object.prototype.hasOwnProperty.call(HIDDEN_TOOL_PARAMS, toolName)
-      ? HIDDEN_TOOL_PARAMS[toolName as keyof typeof HIDDEN_TOOL_PARAMS]
-      : [],
-  );
-  if (hidden.size === 0) return schema;
-  const { jsonSchema } = schema["~standard"];
-  Object.assign(schema["~standard"], {
-    jsonSchema: {
-      ...jsonSchema,
-      input: (options: Parameters<typeof jsonSchema.input>[0]) => {
-        const { properties, required, ...json } = jsonSchema.input(options);
-        return {
-          ...json,
-          properties: Object.fromEntries(
-            Object.entries(properties as Record<string, unknown>).filter(
-              ([key]) => !hidden.has(key),
-            ),
-          ),
-          ...(Array.isArray(required) && {
-            required: required.filter((key) => !hidden.has(key)),
-          }),
-        };
-      },
-    },
-  });
-  return schema;
-}
-
 // Builds a tool input object that rejects the tool's removed params with their
-// replacement and doesn't advertise its hidden params. The object is loose so a
-// removed key reaches the check instead of being stripped; other unknown keys
-// are still ignored.
-export function toolInputObject(toolName: RemovedParamsTool) {
+// replacement. The object is loose so a removed key reaches the check instead of
+// being stripped; other unknown keys are still ignored.
+export function objectRejectingRemovedParams(toolName: RemovedParamsTool) {
   return <Shape extends z.ZodRawShape>(shape: Shape) =>
-    withoutHiddenParams(
-      toolName,
-      z.looseObject(shape).superRefine((value, ctx) => {
-        for (const key of Object.keys(REMOVED_TOOL_PARAMS[toolName])) {
-          const message = removedParamMessage(toolName, key);
-          if (
-            message &&
-            (value as Record<string, unknown>)[key] !== undefined
-          ) {
-            ctx.addIssue({ code: "custom", path: [key], message });
-          }
+    z.looseObject(shape).superRefine((value, ctx) => {
+      for (const key of Object.keys(REMOVED_TOOL_PARAMS[toolName])) {
+        const message = removedParamMessage(toolName, key);
+        if (message && (value as Record<string, unknown>)[key] !== undefined) {
+          ctx.addIssue({ code: "custom", path: [key], message });
         }
-      }),
-    );
+      }
+    });
 }
 
-// A strict object that doesn't advertise the tool's hidden params.
-export function strictToolInputObject(
-  toolName: keyof typeof HIDDEN_TOOL_PARAMS,
-) {
-  return <Shape extends z.ZodRawShape>(
-    shape: Shape,
-    params?: Parameters<typeof z.strictObject>[1],
-  ) => withoutHiddenParams(toolName, z.strictObject(shape, params));
+// Leaves each tool's hidden params out of its advertised JSON schema. Calls are
+// still validated against the full schema, so a hidden param keeps working. The
+// advertised schema also drops additionalProperties: false, so clients that check
+// arguments against it don't reject a hidden param; the tool still rejects
+// unknown keys itself.
+export function hideDeprecatedParams(server: McpServer) {
+  const registerTool = server.registerTool.bind(server) as (
+    name: string,
+    config: { inputSchema?: StandardSchemaWithJSON },
+    ...rest: unknown[]
+  ) => unknown;
+  server.registerTool = ((
+    name: string,
+    config: { inputSchema?: StandardSchemaWithJSON },
+    ...rest: unknown[]
+  ) => {
+    const hidden: readonly string[] = Object.prototype.hasOwnProperty.call(
+      HIDDEN_TOOL_PARAMS,
+      name,
+    )
+      ? HIDDEN_TOOL_PARAMS[name as keyof typeof HIDDEN_TOOL_PARAMS]
+      : [];
+    const schema = config.inputSchema;
+    if (hidden.length === 0 || !schema) {
+      return registerTool(name, config, ...rest);
+    }
+    const { jsonSchema } = schema["~standard"];
+    return registerTool(
+      name,
+      {
+        ...config,
+        inputSchema: {
+          "~standard": {
+            ...schema["~standard"],
+            jsonSchema: {
+              ...jsonSchema,
+              input: (options: Parameters<typeof jsonSchema.input>[0]) => {
+                const { properties, additionalProperties, ...json } =
+                  jsonSchema.input(options);
+                return {
+                  ...json,
+                  ...(additionalProperties !== false && {
+                    additionalProperties,
+                  }),
+                  properties: Object.fromEntries(
+                    Object.entries(
+                      properties as Record<string, unknown>,
+                    ).filter(([key]) => !hidden.includes(key)),
+                  ),
+                };
+              },
+            },
+          },
+        },
+      },
+      ...rest,
+    );
+  }) as McpServer["registerTool"];
 }
 
 export function deprecatedParamsUsed(

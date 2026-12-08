@@ -33,7 +33,6 @@ import {
   DEPRECATED_TOOL_PARAMS,
   deprecatedParamConflict,
   removedParamMessage,
-  strictToolInputObject,
 } from "@/lib/mcp/deprecated-params";
 import {
   allowedHostsDescription,
@@ -551,7 +550,7 @@ export function registerBrowserCapabilities(
     {
       description:
         'manage browser sessions: "create" a browser, "update" live settings, "list" sessions, "get" for full details and optional provisional browser-session usage cost, "get_telemetry" to diagnose a session, "create_live_view" to mint a read or control live-view url, "save_profile" to snapshot and restart a browser without ending the session, or "delete" when finished. for browser control, first use webmcp action "list" with session_id to find site tools, then if needed browser_repl or execute_playwright_code with session_id and code, or computer_action with session_id and actions.',
-      inputSchema: strictToolInputObject("manage_browsers")(
+      inputSchema: z.strictObject(
         {
           ...projectSelectionInputSchema(),
           action: z
