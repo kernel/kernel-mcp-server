@@ -743,7 +743,7 @@ export function registerBrowserCapabilities(
             .optional(),
           proxy: proxyConfigSchema()
             .describe(
-              "(create, update) egress with exactly one of id, name, or mode. selection does not change automatic captcha handling. direct forces direct egress; default uses KERNEL's compatibility proxy when handling is enabled, otherwise direct. omit on create for direct egress unless the deprecated compatibility setting is true, and on update to keep current egress. cannot combine with proxy_id or disable_default_proxy.",
+              "(create, update) egress with exactly one of id, name, or mode. selection does not change automatic captcha handling. direct forces direct egress; default uses KERNEL's compatibility proxy when handling is enabled, otherwise direct. omit on create for direct egress unless the deprecated compatibility setting is true, and on update to keep current egress.",
             )
             .optional(),
           proxy_id: z

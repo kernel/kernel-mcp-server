@@ -207,7 +207,7 @@ export function registerAuthConnectionTools(server: McpServer) {
               .optional(),
           })
           .describe(
-            "managed-auth browser settings. create/update set defaults; login may override captcha_solver, proxy, region, the deprecated compatibility option, and telemetry, but not location. cannot combine with deprecated browser_* or proxy_mode fields.",
+            "managed-auth browser settings. create/update set defaults; login may override captcha_solver, proxy, region, the deprecated compatibility option, and telemetry, but not location.",
           )
           .optional(),
         browser_telemetry: managedAuthBrowserTelemetrySchema

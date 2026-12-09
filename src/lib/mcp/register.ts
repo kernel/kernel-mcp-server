@@ -3,6 +3,7 @@ import {
   defaultMcpDependencies,
   type McpDependencies,
 } from "@/lib/mcp/dependencies";
+import { hideDeprecatedParams } from "@/lib/mcp/deprecated-params";
 import { registerKernelPrompts } from "@/lib/mcp/prompts";
 import { registerSkills } from "@/lib/mcp/skills";
 import { registerAPIKeyCapabilities } from "@/lib/mcp/tools/api-keys";
@@ -285,6 +286,7 @@ export function registerMcpCapabilities(
   const enabledToolsets = enabledMcpToolsetsFromEnv();
   const disabledToolsets = disabledMcpToolsetsFromEnv();
 
+  hideDeprecatedParams(server);
   registerKernelPrompts(server);
   registerSkills(server);
   // Connection metadata remains available so clients can select the correct
