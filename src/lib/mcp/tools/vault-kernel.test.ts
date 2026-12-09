@@ -643,6 +643,46 @@ describe("kernel-managed payment tools", () => {
     }
   });
 
+  test("normalizes lowercase currency in confirm_transaction to uppercase", async () => {
+    const ready = {
+      ...card,
+      action: undefined,
+      state: { provider: "kernel", status: "ready" },
+      available_operations: [{ type: "confirm_transaction" }, { type: "fill" }],
+    };
+    const reported = { ...ready, available_operations: [{ type: "fill" }] };
+    const fixture = await connectVaultTest([
+      Response.json(ready),
+      Response.json(reported),
+    ]);
+    try {
+      const result = await fixture.call("manage_vault_items", {
+        action: "invoke",
+        vault: "checkout",
+        key: "order-1",
+        operation: "confirm_transaction",
+        inputs: {
+          status: "APPROVED",
+          transaction_type: "PURCHASE",
+          amount: 1999,
+          currency: "usd",
+          occurred_at: "2026-06-01T12:00:00Z",
+        },
+      });
+      expect(result.isError).toBeUndefined();
+      expect(fixture.requests[1].body).toEqual({
+        type: "confirm_transaction",
+        status: "APPROVED",
+        transaction_type: "PURCHASE",
+        amount: 1999,
+        currency: "USD",
+        occurred_at: "2026-06-01T12:00:00Z",
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test.each([true, false])(
     "gates recovery_required verification restart on advertisement: %s",
     async (advertised) => {
