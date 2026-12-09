@@ -112,8 +112,9 @@ export const fillInputsSchema = z
 export type FillInputs = z.infer<typeof fillInputsSchema>;
 
 // Mirrors AuthorizeVaultItemOperationRequest. Link and Shop Pay take paired
-// final-checkout context; Kernel cards may take only browser_id; other providers
-// use no checkout context. Provider-specific validation happens after item lookup.
+// final-checkout context; Kernel cards/payment requests and VGS cards accept
+// only browser_id; other providers use no checkout context. Provider-specific
+// validation happens after item lookup.
 export const authorizeInputsShape =
   "{} or { browser_id } or { browser_id, page_url }";
 
@@ -248,7 +249,7 @@ export function fillInputsIssueMessage(error: z.ZodError) {
 }
 
 export function authorizeInputsIssueMessage(error: z.ZodError) {
-  return `${operationInputsIssueMessage("authorize", authorizeInputsShape, error)}: page_url requires browser_id. link and shop pay require both together; KERNEL cards accept browser_id without page_url; omit both for providers or flows that do not use browser context.`;
+  return `${operationInputsIssueMessage("authorize", authorizeInputsShape, error)}: page_url requires browser_id. link and shop pay require both together; KERNEL cards/payment requests and vgs cards accept browser_id without page_url; omit both for providers or flows that do not use browser context.`;
 }
 
 export function onePasswordFillInputsIssueMessage(error: z.ZodError) {
