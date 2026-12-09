@@ -99,6 +99,10 @@ Keep existing intentional MCP defaults, such as the 24-hour expiry on control li
 
 When a description or response guidance tells the model to run an operation, give the exact call for each tool it names. Vault item operations run through `manage_vault_items` action `"invoke"` with `operation` set to the operation name; they aren't actions. For example: `manage_vault_wallets` action `"link_balance_setup"`, or `manage_vault_items` action `"invoke"` with operation `"link_balance_setup"`. This also covers guidance that an unmerged coverage update already added.
 
+### SDK coverage updates
+
+After each Node SDK release, `.github/workflows/update-mcp-coverage.yml` in [kernel/kernel-node-sdk](https://github.com/kernel/kernel-node-sdk) opens or updates the `mcp-coverage-update` PR ("MCP: Update Node SDK to X"). It bumps `@onkernel/sdk` and adds MCP coverage for SDK methods and parameters added since the version on `main`. Don't bump the SDK or add coverage for a new SDK method in a separate PR; review that PR and push fixes to its branch as ordinary commits. The updater rebases the branch onto `main` and keeps human commits. If a human commit conflicts with `main`, the updater stops until someone rebases the branch by hand.
+
 ## Project Structure
 
 - `src/` - Source code directory
