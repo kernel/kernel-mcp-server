@@ -1,5 +1,6 @@
 import { describe, expect, test } from "bun:test";
 import { AjvJsonSchemaValidator } from "@modelcontextprotocol/client/validators/ajv";
+import type { PostHog } from "posthog-node";
 import {
   McpServer,
   type JsonSchemaType,
@@ -11,8 +12,13 @@ import {
   REMOVED_TOOL_PARAMS,
   removedParamMessage,
 } from "@/lib/mcp/deprecated-params";
+import {
+  instrumentMcpAnalytics,
+  MCP_DEPRECATED_PARAMS_PROPERTY,
+} from "@/lib/mcp/analytics";
 import { connectTestMcp, toolResultText } from "@/lib/mcp/mcp-test-fixtures";
 import { registerMcpCapabilities } from "@/lib/mcp/register";
+import { returnScopeChallenges } from "@/lib/mcp/scope-challenge-results";
 
 const hiddenToolArgs: Record<keyof typeof HIDDEN_TOOL_PARAMS, object> = {
   manage_browsers: { action: "create" },
@@ -171,6 +177,72 @@ describe("deprecated tool params", () => {
         const invalid = await validate(5);
         expect(invalid.issues?.[0]?.path, `${name}.${param}`).toEqual([param]);
       }
+    }
+  });
+
+  test("hidden params pass tools/call with production wrappers", async () => {
+    const events: { properties?: Record<string, unknown> }[] = [];
+    const handled: Record<string, unknown>[] = [];
+    const mcp = await connectTestMcp((server) => {
+      returnScopeChallenges(server);
+      instrumentMcpAnalytics(server, {
+        capture: (event: { properties?: Record<string, unknown> }) =>
+          events.push(event),
+      } as unknown as PostHog);
+      // Swap in a stub handler under the analytics wrapper so no call reaches
+      // the API.
+      const registerTool = server.registerTool.bind(server) as (
+        ...args: unknown[]
+      ) => unknown;
+      server.registerTool = ((...args: unknown[]) =>
+        registerTool(
+          ...args.slice(0, -1),
+          (params: Record<string, unknown>) => {
+            handled.push(params);
+            return { content: [{ type: "text", text: "ok" }] };
+          },
+        )) as McpServer["registerTool"];
+      registerMcpCapabilities(server, {
+        mcpApps: true,
+        vaults: true,
+        search: true,
+      });
+    }, {});
+    try {
+      for (const [toolName, hidden] of Object.entries(HIDDEN_TOOL_PARAMS)) {
+        const name = toolName as keyof typeof HIDDEN_TOOL_PARAMS;
+        for (const param of hidden) {
+          const call = async (value: unknown) =>
+            await mcp.client.callTool({
+              name,
+              arguments: {
+                ...hiddenToolArgs[name],
+                context: "Testing that a hidden deprecated param still works.",
+                [param]: value,
+              },
+            });
+
+          handled.length = 0;
+          events.length = 0;
+          const valid = await call(hiddenParamValues[param]);
+          expect(valid.isError, `${name}.${param}`).toBeFalsy();
+          expect(handled[0], `${name}.${param}`).toMatchObject({
+            [param]: hiddenParamValues[param],
+          });
+          expect(
+            events.at(-1)?.properties?.[MCP_DEPRECATED_PARAMS_PROPERTY],
+            `${name}.${param}`,
+          ).toEqual([param]);
+
+          handled.length = 0;
+          const invalid = await call(5);
+          expect(invalid.isError, `${name}.${param}`).toBe(true);
+          expect(toolResultText(invalid)).toContain(param);
+          expect(handled, `${name}.${param}`).toHaveLength(0);
+        }
+      }
+    } finally {
+      await mcp.close();
     }
   });
 
