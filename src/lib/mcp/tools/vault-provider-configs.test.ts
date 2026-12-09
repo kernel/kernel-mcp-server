@@ -966,7 +966,7 @@ describe("configured wallets and recovery", () => {
         },
       });
       expect(toolResultText(wrongInputs)).toBe(
-        "vgs cards accept browser_id but not page_url; pass browser_id alone and wait until fill is advertised before opening or reloading the payment step without cache.",
+        "vgs cards accept browser_id but not page_url; pass browser_id alone and wait until fill appears in available_operations before opening the payment step (if already open, reload with the browser cache disabled before calling fill).",
       );
       expect(fixture.requests).toHaveLength(5);
     } finally {
