@@ -916,6 +916,8 @@ describe("configured wallets and recovery", () => {
       Response.json(requested),
       Response.json(ready),
       Response.json(requested),
+      Response.json(ready),
+      Response.json(requested),
     ]);
     try {
       const result = await fixture.call("manage_vault_cards", {
@@ -941,6 +943,18 @@ describe("configured wallets and recovery", () => {
       expect(guidance).toContain("all browser egress");
       expect(guidance).toContain("cvc_only fills only cvc");
 
+      const withBrowser = await fixture.call("manage_vault_cards", {
+        action: "authorize",
+        vault: "checkout",
+        key: requested.key,
+        browser_id: "brr_123",
+      });
+      expect(withBrowser.isError).not.toBe(true);
+      expect(fixture.requests[3]).toMatchObject({
+        method: "POST",
+        body: { type: "authorize", browser_id: "brr_123" },
+      });
+
       const wrongInputs = await fixture.call("manage_vault_items", {
         action: "invoke",
         vault: "checkout",
@@ -952,9 +966,9 @@ describe("configured wallets and recovery", () => {
         },
       });
       expect(toolResultText(wrongInputs)).toBe(
-        "vgs cards do not accept browser_id or page_url; authorize without them.",
+        "vgs cards accept browser_id but not page_url; pass browser_id alone and wait until fill is advertised before opening or reloading the payment step without cache.",
       );
-      expect(fixture.requests).toHaveLength(3);
+      expect(fixture.requests).toHaveLength(5);
     } finally {
       await fixture.close();
     }
