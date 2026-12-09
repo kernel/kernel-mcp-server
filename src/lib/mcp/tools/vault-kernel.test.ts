@@ -643,6 +643,46 @@ describe("kernel-managed payment tools", () => {
     }
   });
 
+  test("normalizes lowercase currency in confirm_transaction to uppercase", async () => {
+    const ready = {
+      ...card,
+      action: undefined,
+      state: { provider: "kernel", status: "ready" },
+      available_operations: [{ type: "confirm_transaction" }, { type: "fill" }],
+    };
+    const reported = { ...ready, available_operations: [{ type: "fill" }] };
+    const fixture = await connectVaultTest([
+      Response.json(ready),
+      Response.json(reported),
+    ]);
+    try {
+      const result = await fixture.call("manage_vault_items", {
+        action: "invoke",
+        vault: "checkout",
+        key: "order-1",
+        operation: "confirm_transaction",
+        inputs: {
+          status: "APPROVED",
+          transaction_type: "PURCHASE",
+          amount: 1999,
+          currency: "usd",
+          occurred_at: "2026-06-01T12:00:00Z",
+        },
+      });
+      expect(result.isError).toBeUndefined();
+      expect(fixture.requests[1].body).toEqual({
+        type: "confirm_transaction",
+        status: "APPROVED",
+        transaction_type: "PURCHASE",
+        amount: 1999,
+        currency: "USD",
+        occurred_at: "2026-06-01T12:00:00Z",
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test.each([true, false])(
     "gates recovery_required verification restart on advertisement: %s",
     async (advertised) => {
@@ -924,6 +964,38 @@ describe("kernel-managed payment tools", () => {
 
   test.each([
     {
+      name: "VGS card browser_id",
+      item: { ...card, spec: { ...card.spec, provider: "vgs" } },
+    },
+    {
+      name: "KERNEL payment_request browser_id",
+      item: { ...card, type: "payment_request" as const },
+    },
+  ])("generic authorize forwards $name", async (example) => {
+    const fixture = await connectVaultTest([
+      Response.json(example.item),
+      Response.json(example.item),
+    ]);
+    try {
+      const result = await fixture.call("manage_vault_items", {
+        action: "invoke",
+        operation: "authorize",
+        vault: "checkout",
+        key: "order-1",
+        inputs: { browser_id: "browser-1" },
+      });
+      expect(result.isError).toBeUndefined();
+      expect(fixture.requests[1].body).toEqual({
+        type: "authorize",
+        browser_id: "browser-1",
+      });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test.each([
+    {
       name: "KERNEL card page_url",
       item: card,
       inputs: {
@@ -933,10 +1005,22 @@ describe("kernel-managed payment tools", () => {
       message: "kernel cards accept browser_id but not page_url",
     },
     {
-      name: "VGS browser context",
+      name: "KERNEL payment_request page_url",
+      item: { ...card, type: "payment_request" as const },
+      inputs: {
+        browser_id: "browser-1",
+        page_url: "https://shop.example/pay",
+      },
+      message: "kernel payment requests accept browser_id but not page_url",
+    },
+    {
+      name: "VGS page_url",
       item: { ...card, spec: { ...card.spec, provider: "vgs" } },
-      inputs: { browser_id: "browser-1" },
-      message: "vgs cards do not accept browser_id or page_url",
+      inputs: {
+        browser_id: "browser-1",
+        page_url: "https://shop.example/pay",
+      },
+      message: "vgs cards accept browser_id but not page_url",
     },
     {
       name: "Link partial checkout context",

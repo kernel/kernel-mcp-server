@@ -112,8 +112,9 @@ export const fillInputsSchema = z
 export type FillInputs = z.infer<typeof fillInputsSchema>;
 
 // Mirrors AuthorizeVaultItemOperationRequest. Link and Shop Pay take paired
-// final-checkout context; Kernel cards may take only browser_id; other providers
-// use no checkout context. Provider-specific validation happens after item lookup.
+// final-checkout context; Kernel cards/payment requests and VGS cards accept
+// only browser_id; other providers use no checkout context. Provider-specific
+// validation happens after item lookup.
 export const authorizeInputsShape =
   "{} or { browser_id } or { browser_id, page_url }";
 
@@ -248,7 +249,7 @@ export function fillInputsIssueMessage(error: z.ZodError) {
 }
 
 export function authorizeInputsIssueMessage(error: z.ZodError) {
-  return `${operationInputsIssueMessage("authorize", authorizeInputsShape, error)}: page_url requires browser_id. link and shop pay require both together; KERNEL cards accept browser_id without page_url; omit both for providers or flows that do not use browser context.`;
+  return `${operationInputsIssueMessage("authorize", authorizeInputsShape, error)}: page_url requires browser_id. link and shop pay require both together; KERNEL cards/payment requests and vgs cards accept browser_id without page_url; omit both for providers or flows that do not use browser context.`;
 }
 
 export function onePasswordFillInputsIssueMessage(error: z.ZodError) {
@@ -316,6 +317,9 @@ export function linkBalanceSetupInputsIssueMessage(error: z.ZodError) {
   );
 }
 
+const integer = () => z.number().int().safe();
+const currency = () => z.string().regex(/^[A-Za-z]{3}$/);
+
 export const confirmTransactionInputsShape =
   "{ status, transaction_type, amount, currency, occurred_at, order_id?, order_url?, failure_code? }";
 export const confirmTransactionInputsSchema = z
@@ -332,7 +336,7 @@ export const confirmTransactionInputsSchema = z
       "FRAUD",
     ]),
     amount: z.number().int().safe().min(0).max(1_000_000),
-    currency: z.string().regex(/^[A-Z]{3}$/),
+    currency: currency().transform((value) => value.toUpperCase()),
     occurred_at: z.string().datetime({ offset: true }),
     order_id: z.string().min(1).max(255).optional(),
     order_url: z.string().url().startsWith("https://").max(2048).optional(),
@@ -354,8 +358,6 @@ export function confirmTransactionInputsIssueMessage(error: z.ZodError) {
   );
 }
 
-const integer = () => z.number().int().safe();
-const currency = () => z.string().regex(/^[A-Za-z]{3}$/);
 const kernelCurrency = () =>
   currency().describe(
     "iso 4217 code. supported: aud, brl, cad, chf, czk, dkk, eur, gbp, hkd, inr, jpy, krw, mxn, nok, nzd, pln, sek, sgd, usd, zar.",

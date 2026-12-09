@@ -2,6 +2,7 @@ import { describe, expect, test } from "bun:test";
 import {
   agentcardCardSpecSchema,
   authorizeInputsSchema,
+  confirmTransactionInputsSchema,
 } from "./vault-schemas";
 
 describe("vault authorize inputs", () => {
@@ -105,4 +106,33 @@ describe("AgentCard display cart", () => {
       agentcardCardSpecSchema.safeParse({ ...base, shipping: 0 }).success,
     ).toBe(false);
   });
+});
+
+describe("confirm_transaction inputs", () => {
+  const base = {
+    status: "APPROVED" as const,
+    transaction_type: "PURCHASE" as const,
+    amount: 5000,
+    occurred_at: "2026-10-01T12:00:00Z",
+  };
+
+  test.each(["usd", "USD", "Usd"])(
+    "accepts and uppercases 3-letter currency %s",
+    (code) => {
+      expect(
+        confirmTransactionInputsSchema.parse({ ...base, currency: code })
+          .currency,
+      ).toBe("USD");
+    },
+  );
+
+  test.each(["", "us", "usdd", "123", "us$"])(
+    "rejects invalid currency %s",
+    (code) => {
+      expect(
+        confirmTransactionInputsSchema.safeParse({ ...base, currency: code })
+          .success,
+      ).toBe(false);
+    },
+  );
 });
