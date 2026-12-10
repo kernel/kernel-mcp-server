@@ -36,7 +36,9 @@ const httpUrlSchema = z
 const proxyCreateConfigSchema = z.object({
   country: z
     .string()
-    .describe('iso 3166 country code (e.g., "US").')
+    .describe(
+      'iso 3166 country code (e.g., "US"). residential proxies default to "US" when omitted.',
+    )
     .optional(),
   state: z.string().describe("two-letter state code.").optional(),
   city: z

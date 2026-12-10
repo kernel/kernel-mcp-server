@@ -101,7 +101,7 @@ export function registerTelemetryDestinationTools(
           .optional(),
         endpoint: endpointSchema
           .describe(
-            "(create) approved public otlp/http collector base url. do not include credentials, query, fragment, or a signal path such as /v1/logs.",
+            "(create) approved http(s) otlp collector base url that resolves to a public address. omit username, password, query, fragment, and signal paths such as /v1/logs.",
           )
           .optional(),
         query: z

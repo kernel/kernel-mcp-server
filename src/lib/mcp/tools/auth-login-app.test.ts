@@ -157,6 +157,15 @@ describe("managed-auth MCP App registration", () => {
         true,
       );
       expect(schema.safeParse({ ...base, region: "emea" }).success).toBe(false);
+      const browser = {
+        challenge_handling: { enabled: false },
+        proxy: { mode: "auto" },
+      };
+      expect(schema.parse({ ...base, browser }).browser).toEqual(browser);
+      expect(
+        schema.safeParse({ ...base, browser: { challenge_handling: {} } })
+          .success,
+      ).toBe(false);
       const defaults = schema.parse(base);
       expect(defaults.record_session).toBe(true);
       expect(defaults.browser_telemetry).toBeUndefined();
@@ -231,7 +240,14 @@ describe("managed-auth MCP App registration", () => {
       ],
       [
         { ...base, browser: { proxy: { id: "proxy_1", name: "residential" } } },
-        "proxy requires exactly one of id, name, or mode",
+        "browser.proxy requires exactly one of id, name, or mode",
+      ],
+      [
+        {
+          ...base,
+          browser: { stealth: true, challenge_handling: { enabled: false } },
+        },
+        "browser.stealth=true cannot be combined with browser.challenge_handling.enabled=false",
       ],
     ];
     for (const [params, message] of cases) {
@@ -273,6 +289,7 @@ describe("managed-auth MCP App registration", () => {
     "%s stateless requests pass the App gate",
     async (era) => {
       redisMarkerPresent = era === "legacy";
+      let loginBody: unknown;
       kernelClientMock.factory = () => ({
         auth: {
           connections: {
@@ -283,22 +300,29 @@ describe("managed-auth MCP App registration", () => {
               status: "AUTHENTICATED",
               flow_expires_at: "2026-01-01T00:00:00Z",
             }),
-            login: async () => ({
-              id: "conn_1",
-              flow_type: "REAUTH",
-              flow_expires_at: "2099-01-01T00:00:00Z",
-              hosted_url:
-                "https://managed-auth.onkernel.com/login/conn_1?code=handoff-secret",
-              handoff_code: "handoff-secret",
-            }),
+            login: async (_id: string, body: unknown) => {
+              loginBody = body;
+              return {
+                id: "conn_1",
+                flow_type: "REAUTH",
+                flow_expires_at: "2099-01-01T00:00:00Z",
+                hosted_url:
+                  "https://managed-auth.onkernel.com/login/conn_1?code=handoff-secret",
+                handoff_code: "handoff-secret",
+              };
+            },
             timeline: async () => ({ getPaginatedItems: () => [] }),
           },
         },
       });
       try {
         const { tools } = captureRegistration({ appsSupport: false });
+        const browser = {
+          challenge_handling: { enabled: false },
+          proxy: { mode: "auto" },
+        };
         const result = await tools.get("begin_auth_login")!.handler(
-          { mode: "reauth", connection_id: "conn_1" },
+          { mode: "reauth", connection_id: "conn_1", browser },
           {
             ...projectScopedExtra("proj_test", "unused-api-key"),
             mcpReq: {
@@ -329,6 +353,7 @@ describe("managed-auth MCP App registration", () => {
           },
         );
         expect(result.isError).toBeUndefined();
+        expect(loginBody).toMatchObject({ browser });
         expect(result.structuredContent.kind).toBe("kernel.managed_auth.begin");
         expect(result.structuredContent.next_action).toMatchObject({
           tool: "manage_auth_connections",

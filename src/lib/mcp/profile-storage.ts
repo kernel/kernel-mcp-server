@@ -1,13 +1,22 @@
 import { APIError } from "@onkernel/sdk";
 import { apiErrorCode } from "@/lib/mcp/responses";
 
-export function profileLoadErrorNote(error: unknown) {
+export function profileLoadErrorNote(error: unknown, action?: "acquire") {
   if (
     error instanceof APIError &&
     error.status === 409 &&
     apiErrorCode(error) === "profile_storage_unavailable"
   ) {
-    return "the profile in the organization's own bucket could not be loaded: storage is paused or unreachable, or the object lacks a profile-archive header or exceeds 4 GiB.";
+    const storage =
+      action === "acquire"
+        ? "paused, removed, or unreachable"
+        : "paused or unreachable";
+    return (
+      `the profile in the organization's own bucket could not be loaded: storage is ${storage}, or the object lacks a profile-archive header or exceeds 4 GiB.` +
+      (action === "acquire"
+        ? " if paused or removed storage is detected before a browser is taken, no browser is leased."
+        : "")
+    );
   }
 }
 

@@ -1,17 +1,18 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import {
-  browserCaptchaSolverSchema,
+  browserChallengeHandlingSchema,
   browserExtensionsSchema,
   buildBrowserCreateConfig,
   buildBrowserSharedConfig,
+  challengeHandlingError,
   standbyIdleTimeoutSchema,
   type BrowserConfigResult,
   type BrowserCreateConfigParams,
 } from "@/lib/mcp/browser-config";
 import { createKernelClient, type KernelClient } from "@/lib/mcp/kernel-client";
 import {
-  DEPRECATED_TOOL_PARAMS,
+  POOL_PROXY_LEGACY_PARAMS,
   deprecatedParamConflict,
 } from "@/lib/mcp/deprecated-params";
 import { profileLoadErrorNote } from "@/lib/mcp/profile-storage";
@@ -62,6 +63,7 @@ type PoolConfigParams = Omit<
   name?: string;
   headless?: boolean;
   captcha_solver?: BrowserPoolCreateParams["captcha_solver"];
+  challenge_handling?: BrowserPoolCreateParams["challenge_handling"];
   stealth?: boolean;
   timeout_seconds?: number;
   standby_idle_timeout_seconds?: number;
@@ -140,6 +142,9 @@ function buildPoolCreateParams(
       ...(params.headless !== undefined && { headless: params.headless }),
       ...(params.captcha_solver !== undefined && {
         captcha_solver: params.captcha_solver,
+      }),
+      ...(params.challenge_handling !== undefined && {
+        challenge_handling: params.challenge_handling,
       }),
       ...(params.stealth !== undefined && { stealth: params.stealth }),
       ...(params.timeout_seconds !== undefined && {
@@ -232,6 +237,9 @@ function buildPoolUpdateParams(
       ...(params.captcha_solver !== undefined && {
         captcha_solver: params.captcha_solver,
       }),
+      ...(params.challenge_handling !== undefined && {
+        challenge_handling: params.challenge_handling,
+      }),
       ...(params.stealth !== undefined && { stealth: params.stealth }),
       ...(params.timeout_seconds !== undefined && {
         timeout_seconds: params.timeout_seconds,
@@ -286,6 +294,7 @@ function summarizeBrowserPool(pool: BrowserPool) {
     config: {
       headless: config.headless,
       captcha_solver: config.captcha_solver,
+      challenge_handling: config.challenge_handling,
       stealth: config.stealth,
       kiosk_mode: config.kiosk_mode,
       memory: config.memory,
@@ -323,6 +332,7 @@ function summarizeAcquiredBrowser(browser: BrowserPoolAcquireResponse) {
     base_url: browser.base_url,
     headless: browser.headless,
     captcha_solver: browser.captcha_solver,
+    challenge_handling: browser.challenge_handling,
     stealth: browser.stealth,
     fingerprint: browser.fingerprint,
     platform: browser.platform,
@@ -430,15 +440,20 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           .boolean()
           .describe("(create, update) headless mode for pool browsers.")
           .optional(),
-        captcha_solver: browserCaptchaSolverSchema
+        challenge_handling: browserChallengeHandlingSchema
           .describe(
-            "(create, update) automatic captcha handling for authorized sites; off by default. enabling it alone does not change egress. on update, direct egress stays direct unless a proxy or the deprecated compatibility setting is also selected.",
+            "(create, update) automatic handling of challenges such as captchas on authorized sites. off by default on create. enabling it alone does not select a proxy or change direct egress.",
+          )
+          .optional(),
+        captcha_solver: browserChallengeHandlingSchema
+          .describe(
+            "deprecated: use challenge_handling instead. (create, update) both fields may be supplied only with the same value.",
           )
           .optional(),
         stealth: z
           .boolean()
           .describe(
-            "(create, update) deprecated site-compatibility setting; use captcha_solver and proxy. true enables captcha handling and, without proxy or proxy_id, uses KERNEL's default compatibility proxy on create or switches direct pools to it on update. defaults to false on create; incompatible with captcha_solver.enabled=false.",
+            "deprecated: use challenge_handling and proxy instead. (create, update) true enables challenge handling and, without proxy or proxy_id, uses KERNEL's default compatibility proxy on create or switches direct pools to it on update. defaults to false on create; incompatible with challenge_handling.enabled=false.",
           )
           .optional(),
         timeout_seconds: browserPoolTimeoutSchema
@@ -478,7 +493,7 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
         proxy: proxyConfigSchema()
           .strict()
           .describe(
-            "(create, update) select exactly one of id, name, or mode; proxies must be in the pool's project and names must match one active proxy. mode=direct forces direct egress; mode=default uses KERNEL's default compatibility proxy if automatic captcha handling is on, or direct otherwise. proxy choice does not affect captcha handling. omit on create for direct unless the deprecated compatibility setting is on; on update, omit to keep the proxy or set it for browsers warmed after the update.",
+            "(create, update) select exactly one of mode, id, or name. proxies must be in the pool's project; a name must match one active proxy. proxy selection does not affect challenge handling. omit on create for direct egress unless the legacy compatibility flag is on. on update this applies to browsers warmed after the update; omit to keep the proxy.",
           )
           .optional(),
         proxy_id: z
@@ -670,21 +685,20 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           }
           const error =
             proxyConfigError("proxy", params.proxy) ??
-            deprecatedParamConflict(
-              "proxy",
-              params,
-              DEPRECATED_TOOL_PARAMS.manage_browser_pools,
-            );
+            deprecatedParamConflict("proxy", params, POOL_PROXY_LEGACY_PARAMS);
           if (error) return errorResponse(`error: ${error}`);
         }
         if (
-          params.stealth === true &&
-          params.captcha_solver?.enabled === false
+          params.challenge_handling !== undefined &&
+          params.action !== "create" &&
+          params.action !== "update"
         ) {
           return errorResponse(
-            "error: stealth=true cannot be combined with captcha_solver.enabled=false.",
+            "error: challenge_handling applies only to create and update.",
           );
         }
+        const challengeError = challengeHandlingError(params);
+        if (challengeError) return errorResponse(`error: ${challengeError}`);
         switch (params.action) {
           case "create": {
             const createParams = buildPoolCreateParams(params);
@@ -855,7 +869,9 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           "manage_browser_pools",
           params.action,
           error,
-          params.action === "acquire" ? profileLoadErrorNote(error) : undefined,
+          params.action === "acquire"
+            ? profileLoadErrorNote(error, "acquire")
+            : undefined,
         );
       }
     },

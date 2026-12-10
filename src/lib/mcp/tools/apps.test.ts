@@ -114,6 +114,7 @@ describe("manage_apps invocation contract", () => {
                 leased_at: "2026-08-08T00:05:00Z",
                 headless: false,
                 captcha_solver: { enabled: true },
+                challenge_handling: { enabled: true },
                 stealth: true,
                 fingerprint: { os: "linux" },
                 platform: { os: "linux" },
@@ -162,6 +163,7 @@ describe("manage_apps invocation contract", () => {
             browser_live_view_url:
               "https://api.onkernel.com/browser/live/signed",
             captcha_solver: { enabled: true },
+            challenge_handling: { enabled: true },
             fingerprint: { os: "linux" },
             platform: { os: "linux" },
             standby_idle_timeout_seconds: 20,

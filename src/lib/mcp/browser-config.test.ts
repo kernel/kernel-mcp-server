@@ -2,19 +2,21 @@
 
 import { expect, test } from "bun:test";
 import {
-  browserCaptchaSolverSchema,
+  browserChallengeHandlingSchema,
   buildBrowserCreateConfig,
   buildBrowserUpdateConfig,
 } from "@/lib/mcp/browser-config";
 
-test("captcha solver config preserves false and rejects extra fields", () => {
-  expect(browserCaptchaSolverSchema.parse({ enabled: false })).toEqual({
+test("challenge handling config preserves false and rejects extra fields", () => {
+  expect(browserChallengeHandlingSchema.parse({ enabled: false })).toEqual({
     enabled: false,
   });
-  expect(browserCaptchaSolverSchema.safeParse({}).success).toBe(false);
+  expect(browserChallengeHandlingSchema.safeParse({}).success).toBe(false);
   expect(
-    browserCaptchaSolverSchema.safeParse({ enabled: true, provider: "other" })
-      .success,
+    browserChallengeHandlingSchema.safeParse({
+      enabled: true,
+      provider: "other",
+    }).success,
   ).toBe(false);
 });
 
@@ -25,12 +27,16 @@ test("browser create config rejects an empty start URL", () => {
   });
 });
 
-test("browser update config forwards a start URL", () => {
+test("browser update config forwards a start URL or an empty string to skip navigation", () => {
   expect(
     buildBrowserUpdateConfig({ start_url: "https://example.com/checkout" }),
   ).toEqual({
     ok: true,
     value: { start_url: "https://example.com/checkout" },
+  });
+  expect(buildBrowserUpdateConfig({ start_url: "" })).toEqual({
+    ok: true,
+    value: { start_url: "" },
   });
 });
 

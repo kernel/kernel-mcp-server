@@ -1,8 +1,10 @@
+import { challengeHandlingError } from "@/lib/mcp/browser-config";
 import type { KernelClient } from "@/lib/mcp/kernel-client";
 import { authConnectionCreateStorageNote } from "@/lib/mcp/profile-storage";
 import type {
   LoginResponse,
   ManagedAuth,
+  ManagedAuthBrowserConfig,
   ManagedAuthTimelineEvent,
 } from "@onkernel/sdk/resources/auth/connections";
 import {
@@ -50,6 +52,7 @@ export interface AuthLoginInput {
   record_session?: boolean;
   browser_telemetry?: ManagedAuthBrowserTelemetry;
   region?: ManagedAuthRegion;
+  challenge_handling?: ManagedAuthBrowserConfig["challenge_handling"];
   stealth?: boolean;
   proxy?: ProxyConfig;
 }
@@ -346,8 +349,11 @@ export async function waitForAuthConnection(
 }
 
 export function validateAuthLoginInput(input: AuthLoginInput): string | null {
-  const proxyError = input.proxy && proxyConfigError("proxy", input.proxy);
+  const proxyError =
+    input.proxy && proxyConfigError("browser.proxy", input.proxy);
   if (proxyError) return proxyError;
+  const challengeError = challengeHandlingError(input, "browser.");
+  if (challengeError) return challengeError;
 
   if (input.mode === "new_login") {
     if (!input.domain || !input.profile_name) {
@@ -456,7 +462,15 @@ export async function beginAuthLogin(
   if (validationError) throw new Error(validationError);
 
   const recordSession = input.record_session ?? true;
-  const browserTelemetry = input.browser_telemetry ?? { enabled: true };
+  const browser: ManagedAuthBrowserConfig = {
+    telemetry: input.browser_telemetry ?? { enabled: true },
+    ...(input.region && { region: input.region }),
+    ...(input.challenge_handling !== undefined && {
+      challenge_handling: input.challenge_handling,
+    }),
+    ...(input.stealth !== undefined && { stealth: input.stealth }),
+    ...(input.proxy && { proxy: input.proxy }),
+  };
 
   let connection: ManagedAuth;
   if (input.mode === "new_login") {
@@ -468,12 +482,7 @@ export async function beginAuthLogin(
           save_credentials: input.save_credentials,
         }),
         record_session: recordSession,
-        browser: {
-          telemetry: browserTelemetry,
-          ...(input.region && { region: input.region }),
-          ...(input.stealth !== undefined && { stealth: input.stealth }),
-          ...(input.proxy && { proxy: input.proxy }),
-        },
+        browser,
       });
     } catch (error) {
       const storageNote = authConnectionCreateStorageNote(error);
@@ -522,12 +531,7 @@ export async function beginAuthLogin(
   try {
     const login = await client.auth.connections.login(connection.id, {
       record_session: recordSession,
-      browser: {
-        telemetry: browserTelemetry,
-        ...(input.region && { region: input.region }),
-        ...(input.stealth !== undefined && { stealth: input.stealth }),
-        ...(input.proxy && { proxy: input.proxy }),
-      },
+      browser,
     });
     let current = withLoginState(connection, login);
     try {

@@ -152,7 +152,11 @@ describe("sanitizeBeginArguments", () => {
       domain: "example.com",
       profile_name: "work",
       project: "billing",
-      browser: { proxy: { name: "residential" }, stealth: false },
+      browser: {
+        proxy: { mode: "auto" },
+        stealth: false,
+        challenge_handling: { enabled: false },
+      },
     };
     expect(
       sanitizeBeginArguments({ ...args, intent: "log in", password: "x" }),

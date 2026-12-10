@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { toolResultJSON } from "@/lib/mcp/mcp-test-fixtures";
+import { toolResultJSON, toolResultText } from "@/lib/mcp/mcp-test-fixtures";
 import { connectVaultTest } from "./vaults.test-fixtures";
 
 const target = { vault: "user-123", key: "example-login" };
@@ -920,6 +920,45 @@ describe("1Password vault credentials", () => {
       }
     },
   );
+
+  test("explains how to retry 1Password fill after disabling network telemetry", async () => {
+    const fixture = await connectVaultTest([
+      Response.json(readyCredential),
+      Response.json(
+        { code: "network_telemetry_enabled", message: `private ${reference}` },
+        { status: 409 },
+      ),
+    ]);
+    try {
+      const inputs = {
+        browser_id: "browser-1",
+        page_url: "https://example.com/login",
+      };
+      const result = await fixture.call("manage_vault_items", {
+        ...target,
+        action: "invoke",
+        operation: "1pw_fill",
+        inputs,
+      });
+      expect(result.isError).toBe(true);
+      const message = toolResultText(result);
+      expect(message).toContain(
+        "network_telemetry_enabled: 1password did not fill",
+      );
+      expect(message).toContain(
+        'manage_browsers action "update" with session_id set to inputs.browser_id',
+      );
+      expect(message).toContain('{"browser":{"network":{"enabled":false}}}');
+      expect(message).toContain(
+        'manage_vault_items action "invoke" with operation "1pw_fill"',
+      );
+      expectNoReferences(result);
+      expect(fixture.requests).toHaveLength(2);
+      expect(fixture.requests[1].body).toEqual({ type: "1pw_fill", ...inputs });
+    } finally {
+      await fixture.close();
+    }
+  });
 
   test("forwards target_id when duplicate pages share the exact URL", async () => {
     const fixture = await connectVaultTest([

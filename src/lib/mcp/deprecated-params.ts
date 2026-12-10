@@ -16,10 +16,19 @@ import { z } from "zod";
 
 // Flat inputs kept as aliases for the nested fields that mirror the KERNEL api.
 const AUTH_LOGIN_DEPRECATED_PARAMS = ["region", "browser_telemetry"] as const;
+export const BROWSER_PROXY_LEGACY_PARAMS = [
+  "proxy_id",
+  "disable_default_proxy",
+] as const;
+export const POOL_PROXY_LEGACY_PARAMS = ["proxy_id"] as const;
 
 export const DEPRECATED_TOOL_PARAMS = {
-  manage_browsers: ["proxy_id", "disable_default_proxy"],
-  manage_browser_pools: ["proxy_id"],
+  manage_browsers: [
+    ...BROWSER_PROXY_LEGACY_PARAMS,
+    "captcha_solver",
+    "captcha_solver_enabled",
+  ],
+  manage_browser_pools: [...POOL_PROXY_LEGACY_PARAMS, "captcha_solver"],
   manage_auth_connections: [
     "proxy_mode",
     "browser_region",
@@ -31,7 +40,7 @@ export const DEPRECATED_TOOL_PARAMS = {
 } as const satisfies Record<string, readonly string[]>;
 
 export const HIDDEN_TOOL_PARAMS = {
-  manage_browsers: DEPRECATED_TOOL_PARAMS.manage_browsers,
+  manage_browsers: BROWSER_PROXY_LEGACY_PARAMS,
   manage_auth_connections: DEPRECATED_TOOL_PARAMS.manage_auth_connections,
   open_auth_login: AUTH_LOGIN_DEPRECATED_PARAMS,
   begin_auth_login: AUTH_LOGIN_DEPRECATED_PARAMS,
@@ -49,7 +58,7 @@ const AUTH_LOGIN_REMOVED_PARAMS = {
 
 export const REMOVED_TOOL_PARAMS = {
   manage_browsers: {
-    clear_proxy: '`proxy: { mode: "default" }`',
+    clear_proxy: '`proxy: { mode: "auto" }`',
     proxy_routes: "`network.proxy_routes`",
   },
   manage_auth_connections: AUTH_LOGIN_REMOVED_PARAMS,

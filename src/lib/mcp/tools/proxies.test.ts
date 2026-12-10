@@ -43,7 +43,22 @@ describe("manage_proxies", () => {
         type: "custom",
         config: { host: "proxy.example.com", port: 8080, ca_bundle: "pem" },
       };
-      for (const args of [residential, custom]) {
+      const { tools } = await client.listTools();
+      const tool = tools.find(({ name }) => name === "manage_proxies");
+      expect(tool?.inputSchema.properties?.config).toMatchObject({
+        properties: {
+          country: {
+            description: expect.stringContaining(
+              'residential proxies default to "US" when omitted',
+            ),
+          },
+        },
+      });
+      for (const args of [
+        residential,
+        custom,
+        { action: "create", type: "residential" },
+      ]) {
         const result = await client.callTool({
           name: "manage_proxies",
           arguments: args,
@@ -59,6 +74,7 @@ describe("manage_proxies", () => {
           protocol: "https",
         },
         { type: "custom", config: custom.config },
+        { type: "residential" },
       ]);
     } finally {
       await close();

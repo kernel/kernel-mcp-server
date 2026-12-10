@@ -2,10 +2,11 @@ import type { McpServer } from "@modelcontextprotocol/server";
 import { APIError, NotFoundError, type Kernel } from "@onkernel/sdk";
 import { z } from "zod";
 import {
-  browserCaptchaSolverSchema,
+  browserChallengeHandlingSchema,
   browserExtensionsSchema,
   buildBrowserCreateConfig,
   buildBrowserUpdateConfig,
+  challengeHandlingError,
   standbyIdleTimeoutSchema,
   type BrowserConfigResult,
 } from "@/lib/mcp/browser-config";
@@ -30,7 +31,7 @@ import { paginationParams } from "@/lib/mcp/schemas";
 import { MCP_INTENT_ARGUMENT_DESCRIPTION } from "@/lib/mcp/analytics-context";
 import { browserVaultsSchema } from "@/lib/mcp/vault-schemas";
 import {
-  DEPRECATED_TOOL_PARAMS,
+  BROWSER_PROXY_LEGACY_PARAMS,
   deprecatedParamConflict,
   removedParamMessage,
 } from "@/lib/mcp/deprecated-params";
@@ -51,7 +52,10 @@ import {
   TELEMETRY_EVENT_CATALOG,
   telemetryEventCategories,
 } from "@/lib/mcp/telemetry";
-import { browserTelemetrySchema } from "@/lib/mcp/tools/managed-auth-telemetry";
+import {
+  browserTelemetrySchema,
+  networkTelemetryDescription,
+} from "@/lib/mcp/tools/managed-auth-telemetry";
 
 type BrowserCreateParams = NonNullable<
   Parameters<KernelClient["browsers"]["create"]>[0]
@@ -419,12 +423,17 @@ async function readBrowserTelemetry(
 const browserCostNote =
   'cost appears only on browser detail reads requested with include_cost=true; manage_browsers action "list" and other browser responses omit it. estimated_usage_spend_usd is a gross provisional usd browser-meter cost before credits, subscriptions, tax, or adjustments, not an invoice total; it appears only with status "provisional", including "0" for a completed zero-uptime session. status "pending" means the billing checkpoint or rate calculation is not ready, while "unavailable" means the session cannot currently be priced safely. as_of is the time of the live uptime read or durable billing checkpoint; running or recently deleted sessions may accrue additional usage.';
 
-function browserDetailWithCostNote(
+function browserDetailWithNotes(
   browser: Awaited<ReturnType<KernelClient["browsers"]["retrieve"]>>,
 ) {
-  return browser.cost === undefined
-    ? browser
-    : { ...browser, note: browserCostNote };
+  const note = [
+    (browser.usage !== undefined || browser.usage_status !== undefined) &&
+      'usage is available on live session details when measured, and on deleted sessions once usage_status is "ready".',
+    browser.cost !== undefined && browserCostNote,
+  ]
+    .filter(Boolean)
+    .join(" ");
+  return note ? { ...browser, note } : browser;
 }
 
 function browserUnsupportedFieldsNote(error: unknown) {
@@ -575,6 +584,13 @@ export function registerBrowserCapabilities(
               "browser session id or name. required for update, get, get_telemetry, create_live_view, save_profile, and delete actions. a name resolves only a live session; for a deleted session (get_telemetry) pass its id.",
             )
             .optional(),
+          invocation_id: z
+            .string()
+            .min(1)
+            .describe(
+              '(create) associate this browser with an app invocation; pass the invocation_id from manage_apps action "invoke".',
+            )
+            .optional(),
           name: z
             .string()
             .describe(
@@ -594,10 +610,9 @@ export function registerBrowserCapabilities(
             )
             .optional(),
           start_url: z
-            .string()
-            .url()
+            .union([z.string().url(), z.literal("")])
             .describe(
-              "(create) url to open when the browser is created, or (update) url to navigate to after applying the update. when a profile is loaded in the same update, this overrides the profile's restored tabs. navigation is best-effort and starts after a location update applies.",
+              "(create) url to open when created. (update) url to navigate to after applying changes; omit or pass an empty string to skip navigation. a nonempty url overrides a newly loaded profile's restored tabs. navigation is best-effort and starts after a location update applies.",
             )
             .optional(),
           location: z
@@ -639,7 +654,7 @@ export function registerBrowserCapabilities(
             })
             .strict()
             .describe(
-              "(create) closed beta overrides for browser attributes presented to websites. supports os=linux or os=macos and requires captcha_solver.enabled=true with omitted memory so the default is used; headless and gpu may be omitted (they default to false) but cannot be set to true. contact KERNEL to enable this capability for the organization; omit it to preserve default browser behavior.",
+              "(create) closed beta overrides for browser attributes presented to websites. supports os=linux or os=macos and requires challenge_handling.enabled=true with omitted memory so the default is used; headless and gpu may be omitted (they default to false) but cannot be set to true. contact KERNEL to enable this capability for the organization; omit it to preserve default browser behavior.",
             )
             .optional(),
           platform: z
@@ -650,7 +665,7 @@ export function registerBrowserCapabilities(
             })
             .strict()
             .describe(
-              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what a linux browser reports to sites. macos requires an active paid start-up or enterprise plan, runs headful in us-east only, and can fail with platform_unavailable if no capacity is configured. headless=true, memory, gpu, video_memory, profile_id/profile_name, reported browser settings, bandwidth, standby_idle_timeout_seconds, or another region returns unsupported_configuration with unsupported_fields. locale and timezone overrides do not change placement.",
+              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what a linux browser reports to sites. macos requires an active start-up or enterprise plan (including start-up trials); other plans get insufficient_plan. macos runs headful in us-east only and can fail with platform_unavailable if no capacity is configured. headless=true, memory, gpu, video_memory, profile_id/profile_name, reported browser settings, bandwidth, standby_idle_timeout_seconds, or another region returns unsupported_configuration with unsupported_fields. locale and timezone overrides do not change placement.",
             )
             .optional(),
           headless: z
@@ -676,21 +691,32 @@ export function registerBrowserCapabilities(
               "(create) non-gpu browser memory. headless browsers support 1 gib (default), 2 gib, or 4 gib; headful browsers support 8 gib (default) or 16 gib.",
             )
             .optional(),
-          captcha_solver: browserCaptchaSolverSchema
+          challenge_handling: browserChallengeHandlingSchema
             .describe(
-              "(create) automatic captcha handling for authorized site access. disabled by default and does not select a proxy; omitted proxy uses direct egress unless the deprecated compatibility setting is true.",
+              "(create) automatic handling of challenges such as captchas on authorized sites. off by default. enabling it alone does not select a proxy.",
+            )
+            .optional(),
+          challenge_handling_enabled: z
+            .boolean()
+            .describe(
+              "(update) toggle challenge handling immediately without restarting or interrupting the page. available for browsers created with challenge handling and for macos browsers. omit to leave unchanged.",
+            )
+            .optional(),
+          captcha_solver: browserChallengeHandlingSchema
+            .describe(
+              "deprecated: use challenge_handling instead. (create) both fields may be supplied only with the same value.",
             )
             .optional(),
           captcha_solver_enabled: z
             .boolean()
             .describe(
-              "(update) toggle automatic captcha handling immediately, without restarting or interrupting the page. available only on browsers launched with automatic captcha handling and on macos browsers. omit to leave unchanged.",
+              "deprecated: use challenge_handling_enabled instead. (update) both fields may be supplied only with the same value.",
             )
             .optional(),
           stealth: z
             .boolean()
             .describe(
-              "deprecated site-compatibility setting. (create) use only on sites and accounts the user is authorized to access. true enables automatic captcha handling and, with no proxy, KERNEL's default compatibility proxy. equivalent to captcha_solver.enabled=true with proxy.mode=default; incompatible with captcha_solver.enabled=false.",
+              "deprecated: use challenge_handling and proxy instead. (create) site-compatibility setting for sites and accounts the user is authorized to access. defaults to false. true enables challenge handling and uses KERNEL's default compatibility proxy if no proxy is set, equivalent to challenge_handling.enabled=true with proxy.mode=auto. cannot combine with challenge_handling.enabled=false.",
             )
             .optional(),
           region: z
@@ -743,7 +769,7 @@ export function registerBrowserCapabilities(
             .optional(),
           proxy: proxyConfigSchema()
             .describe(
-              "(create, update) egress with exactly one of id, name, or mode. selection does not change automatic captcha handling. direct forces direct egress; default uses KERNEL's compatibility proxy when handling is enabled, otherwise direct. omit on create for direct egress unless the deprecated compatibility setting is true, and on update to keep current egress.",
+              "(create, update) select egress with exactly one of mode, id, or name without changing challenge handling. omit on create for direct egress unless the legacy compatibility flag is on. on update, omit to keep egress or use mode=auto to restore the browser default.",
             )
             .optional(),
           proxy_id: z
@@ -969,7 +995,7 @@ export function registerBrowserCapabilities(
           telemetry_network: z
             .boolean()
             .describe(
-              "(create, update) enable or disable network telemetry (request/response metadata). off by default; enable for debugging.",
+              `(create, update) enable or disable request/response capture. ${networkTelemetryDescription}`,
             )
             .optional(),
           telemetry_page: z
@@ -1034,6 +1060,9 @@ export function registerBrowserCapabilities(
           );
         }
         if (params.action !== "create" && params.action !== "update") {
+          if (params.start_url === "") {
+            return errorResponse("error: an empty start_url is update-only.");
+          }
           if (params.bandwidth !== undefined) {
             return errorResponse(
               "error: bandwidth applies only to create and update.",
@@ -1048,25 +1077,38 @@ export function registerBrowserCapabilities(
         if (params.action !== "get" && params.include_cost !== undefined) {
           return errorResponse("error: include_cost applies only to get.");
         }
-        if (params.action !== "create" && params.captcha_solver !== undefined) {
+        if (params.action !== "create" && params.invocation_id !== undefined) {
+          return errorResponse("error: invocation_id is creation-only.");
+        }
+        if (
+          params.action !== "create" &&
+          (params.challenge_handling !== undefined ||
+            params.captcha_solver !== undefined)
+        ) {
           return errorResponse(
-            "error: captcha_solver is creation-only; use captcha_solver_enabled for update.",
+            "error: challenge_handling and captcha_solver are creation-only; use challenge_handling_enabled for update.",
           );
         }
         if (
           params.action !== "update" &&
-          params.captcha_solver_enabled !== undefined
-        ) {
-          return errorResponse("error: captcha_solver_enabled is update-only.");
-        }
-        if (
-          params.stealth === true &&
-          params.captcha_solver?.enabled === false
+          (params.challenge_handling_enabled !== undefined ||
+            params.captcha_solver_enabled !== undefined)
         ) {
           return errorResponse(
-            "error: stealth=true cannot be combined with captcha_solver.enabled=false.",
+            "error: challenge_handling_enabled and captcha_solver_enabled are update-only.",
           );
         }
+        if (
+          params.challenge_handling_enabled !== undefined &&
+          params.captcha_solver_enabled !== undefined &&
+          params.challenge_handling_enabled !== params.captcha_solver_enabled
+        ) {
+          return errorResponse(
+            "error: captcha_solver_enabled cannot be combined with a different challenge_handling_enabled value.",
+          );
+        }
+        const challengeError = challengeHandlingError(params);
+        if (challengeError) return errorResponse(`error: ${challengeError}`);
         if (params.action !== "create" && params.start_replay !== undefined) {
           return errorResponse(
             "error: start_replay is creation-only; use manage_replays on an existing browser.",
@@ -1106,7 +1148,7 @@ export function registerBrowserCapabilities(
             deprecatedParamConflict(
               "proxy",
               params,
-              DEPRECATED_TOOL_PARAMS.manage_browsers,
+              BROWSER_PROXY_LEGACY_PARAMS,
             );
           if (error) return errorResponse(`error: ${error}`);
         }
@@ -1129,19 +1171,22 @@ export function registerBrowserCapabilities(
         }
         switch (params.action) {
           case "create": {
+            const challengeHandling =
+              params.challenge_handling ?? params.captcha_solver;
             if (
               params.fingerprint !== undefined &&
-              ((params.captcha_solver?.enabled !== true &&
-                params.stealth !== true) ||
+              ((challengeHandling?.enabled !== true && params.stealth !== true) ||
                 params.headless === true ||
                 params.gpu === true ||
                 params.memory !== undefined)
             ) {
               return errorResponse(
-                "error: fingerprint requires captcha_solver.enabled=true, headless=false and gpu=false (the defaults when omitted), and omitted memory so the default is used.",
+                "error: fingerprint requires challenge_handling.enabled=true, headless=false and gpu=false (the defaults when omitted), and omitted memory so the default is used.",
               );
             }
             const createParams: Kernel.BrowserCreateParams = {};
+            if (params.invocation_id !== undefined)
+              createParams.invocation_id = params.invocation_id;
             if (params.vaults !== undefined)
               createParams.vaults = params.vaults;
             if (params.fingerprint !== undefined)
@@ -1163,6 +1208,8 @@ export function registerBrowserCapabilities(
             }
             if (params.memory !== undefined)
               createParams.memory = params.memory;
+            if (params.challenge_handling !== undefined)
+              createParams.challenge_handling = params.challenge_handling;
             if (params.captcha_solver !== undefined)
               createParams.captcha_solver = params.captcha_solver;
             if (params.stealth !== undefined)
@@ -1272,6 +1319,10 @@ export function registerBrowserCapabilities(
                 params.standby_idle_timeout_seconds;
             if (params.bandwidth !== undefined)
               updateParams.bandwidth = params.bandwidth;
+            if (params.challenge_handling_enabled !== undefined) {
+              updateParams.challenge_handling_enabled =
+                params.challenge_handling_enabled;
+            }
             if (params.captcha_solver_enabled !== undefined) {
               updateParams.captcha_solver_enabled =
                 params.captcha_solver_enabled;
@@ -1369,7 +1420,7 @@ export function registerBrowserCapabilities(
               return errorResponse(
                 `browser session "${params.session_id}" not found`,
               );
-            return jsonResponse(browserDetailWithCostNote(browser));
+            return jsonResponse(browserDetailWithNotes(browser));
           }
           case "get_telemetry": {
             if (!params.session_id)

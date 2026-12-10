@@ -120,12 +120,24 @@ describe("manage_telemetry_destinations", () => {
       const conflict = await call({ action: "delete", id_or_name: "ops" });
       expect(toolResultText(conflict)).toContain("deletion is blocked");
       expect(toolResultText(conflict)).not.toContain("private-ingestion-key");
+      const { tools } = await client.listTools();
+      const tool = tools.find(
+        ({ name }) => name === "manage_telemetry_destinations",
+      );
+      expect(tool?.inputSchema.properties?.endpoint).toMatchObject({
+        description: expect.stringContaining("omit username, password"),
+      });
       for (const args of [
         { action: "create", name: "ops", endpoint: `${endpoint}/v1/logs` },
         {
           action: "create",
           name: "ops",
           endpoint: `${endpoint}?token=test-only`,
+        },
+        {
+          action: "create",
+          name: "ops",
+          endpoint: "https://user:test-only@collector.example.test",
         },
         {
           action: "create",

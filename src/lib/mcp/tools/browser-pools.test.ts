@@ -63,6 +63,7 @@ function pool() {
     browser_pool_config: {
       size: 3,
       captcha_solver: { enabled: false },
+      challenge_handling: { enabled: false },
       start_replay: true,
       profile: { name: "configured-profile-name" },
       extensions: [{ name: "configured-extension-name" }],
@@ -114,6 +115,12 @@ describe("browser-pool contract parity", () => {
       schema.captcha_solver.safeParse({ enabled: false }).success,
     ).toBe(true);
     expect(schema.captcha_solver.safeParse({}).success).toBe(false);
+    expect(schema.challenge_handling.safeParse({ enabled: false }).success).toBe(
+      true,
+    );
+    expect(
+      schema.challenge_handling.safeParse({ enabled: "false" }).success,
+    ).toBe(false);
     expect(schema.id_or_name.safeParse("").success).toBe(false);
     expect(schema.name.safeParse("").success).toBe(false);
   });
@@ -139,6 +146,7 @@ describe("browser-pool contract parity", () => {
       profile_id: "profile_resolved",
       extension_ids: ["extension_resolved"],
       captcha_solver: { enabled: false },
+      challenge_handling: { enabled: false },
       start_replay: true,
     });
     expect(response.browser_pool.config).not.toHaveProperty("profile");
@@ -178,8 +186,8 @@ describe("browser-pool contract parity", () => {
       {
         action: "create",
         size: 1,
-        proxy: { name: "named" },
-        captcha_solver: { enabled: false },
+        proxy: { mode: "auto" },
+        challenge_handling: { enabled: false },
       },
       auth,
     );
@@ -187,12 +195,12 @@ describe("browser-pool contract parity", () => {
       JSON.parse(result.content[0].text).browser_pool.config.proxy,
     ).toEqual(proxy);
     for (const proxy of [
-      { id: "proxy_1" },
-      { mode: "default" },
-      { mode: "direct" },
+      { proxy: { id: "proxy_1" } },
+      { proxy: { mode: "default" } },
+      { proxy: { mode: "direct" }, challenge_handling: { enabled: false } },
     ]) {
       expect(
-        (await handler({ action: "update", id_or_name: "pool_1", proxy }, auth))
+        (await handler({ action: "update", id_or_name: "pool_1", ...proxy }, auth))
           .isError,
       ).toBeUndefined();
     }
@@ -218,15 +226,29 @@ describe("browser-pool contract parity", () => {
         id_or_name: "pool_1",
       },
       { action: "acquire", proxy, id_or_name: "pool_1" },
+      {
+        action: "acquire",
+        id_or_name: "pool_1",
+        challenge_handling: { enabled: false },
+      },
+      {
+        action: "update",
+        id_or_name: "pool_1",
+        challenge_handling: { enabled: false },
+        captcha_solver: { enabled: true },
+      },
     ]) {
       const rejected = await handler(args, auth);
       expect(rejected.isError).toBe(true);
     }
     expect(calls).toEqual([
-      { size: 1, proxy: { name: "named" }, captcha_solver: { enabled: false } },
+      { size: 1, proxy: { mode: "auto" }, challenge_handling: { enabled: false } },
       ["pool_1", { proxy: { id: "proxy_1" } }],
       ["pool_1", { proxy: { mode: "default" } }],
-      ["pool_1", { proxy: { mode: "direct" } }],
+      [
+        "pool_1",
+        { proxy: { mode: "direct" }, challenge_handling: { enabled: false } },
+      ],
       ["pool_1", { proxy_id: "" }],
     ]);
   });
@@ -258,7 +280,7 @@ describe("browser-pool contract parity", () => {
         action: "update",
         id_or_name: "pool_1",
         stealth: true,
-        captcha_solver: { enabled: false },
+        challenge_handling: { enabled: false },
       },
     ]) {
       const result = await handler(params, auth);
@@ -592,6 +614,7 @@ describe("browser-pool contract parity", () => {
             network,
             memory: "2GiB",
             captcha_solver: { enabled: true },
+            challenge_handling: { enabled: true },
             fingerprint: { os: "linux" },
             platform: { os: "linux" },
             location,
@@ -638,6 +661,7 @@ describe("browser-pool contract parity", () => {
       network,
       memory: "2GiB",
       captcha_solver: { enabled: true },
+      challenge_handling: { enabled: true },
       fingerprint: { os: "linux" },
       platform: { os: "linux" },
       location,
@@ -667,7 +691,9 @@ describe("browser-pool contract parity", () => {
         { action: "acquire", id_or_name: "pool_1", profile_id: "prf_1" },
         auth,
       ),
-    ).rejects.toThrow("storage is paused or unreachable");
+    ).rejects.toThrow(
+      /storage is paused, removed, or unreachable.*4 GiB.*no browser is leased/,
+    );
   });
 
   test("forwards list filters and pagination and returns configured standby timeout", async () => {
