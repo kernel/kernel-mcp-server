@@ -56,13 +56,18 @@ const telemetryControlSchema = z.object({
     .optional(),
 });
 
+export const networkTelemetryDescription =
+  "network telemetry is off by default and stays off on browsers linked to a vault with 1password items, even when requested.";
+
 export const browserTelemetryCategoriesSchema = z.object({
   captcha: telemetryCategorySchema().optional(),
   connection: telemetryCategorySchema().optional(),
   console: telemetryCategorySchema().optional(),
   control: telemetryControlSchema.optional(),
   interaction: telemetryCategorySchema().optional(),
-  network: telemetryCategorySchema().optional(),
+  network: telemetryCategorySchema()
+    .describe(networkTelemetryDescription)
+    .optional(),
   page: telemetryCategorySchema().optional(),
   platform: telemetryCategorySchema().optional(),
   screenshot: telemetryCategorySchema().optional(),

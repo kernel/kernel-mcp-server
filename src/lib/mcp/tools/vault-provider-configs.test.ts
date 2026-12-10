@@ -942,6 +942,11 @@ describe("configured wallets and recovery", () => {
       expect(guidance).toContain("trusted backend");
       expect(guidance).toContain("all browser egress");
       expect(guidance).toContain("cvc_only fills only cvc");
+      expect(guidance).toContain("egress chains through the card vault's proxy");
+      expect(guidance).toContain(
+        "without chaining, or if early routing fails, routing starts at first fill",
+      );
+      expect(guidance).toContain("reload/re-enter it if already open");
 
       const withBrowser = await fixture.call("manage_vault_cards", {
         action: "authorize",
@@ -966,7 +971,7 @@ describe("configured wallets and recovery", () => {
         },
       });
       expect(toolResultText(wrongInputs)).toBe(
-        "vgs cards accept browser_id but not page_url; pass browser_id alone and wait until fill appears in available_operations before opening the payment step (if already open, reload with the browser cache disabled before calling fill).",
+        "vgs cards accept browser_id but not page_url; pass browser_id alone.",
       );
       expect(fixture.requests).toHaveLength(5);
     } finally {

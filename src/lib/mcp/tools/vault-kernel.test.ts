@@ -333,7 +333,14 @@ describe("kernel-managed payment tools", () => {
         vault: "checkout",
         key: "order-1",
       });
-      expect(toolResultJSON(result).item.action).toEqual(card.action);
+      const body = toolResultJSON(result);
+      expect(body.item.action).toEqual(card.action);
+      const guidance = body.guidance.join(" ");
+      expect(guidance).toContain("fresh cvc on an encrypting card form");
+      expect(guidance).toContain("as soon as the card is ready");
+      expect(guidance).toContain(
+        'manage_vault_items action "get" with the same vault and key until fill is advertised',
+      );
       expect(fixture.requests.map(({ method }) => method)).toEqual([
         "GET",
         "POST",
@@ -665,7 +672,7 @@ describe("kernel-managed payment tools", () => {
           status: "APPROVED",
           transaction_type: "PURCHASE",
           amount: 1999,
-          currency: "usd",
+          currency: "uSd",
           occurred_at: "2026-06-01T12:00:00Z",
         },
       });
@@ -749,8 +756,9 @@ describe("kernel-managed payment tools", () => {
           "confirm_transaction",
           "restart_verification",
           "field_unavailable",
-          "occurred_at",
-          ...(name === "manage_vault_items" ? ["0..1000000"] : ["billing_*"]),
+          ...(name === "manage_vault_items"
+            ? ["occurred_at", "0..1000000", "normalized to uppercase"]
+            : ["billing_*"]),
         ])
           expect(description).toContain(text);
       }

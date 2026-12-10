@@ -32,13 +32,33 @@ export const browserExtensionsSchema = z.array(browserExtensionSchema);
 
 export const standbyIdleTimeoutSchema = z.number().int().min(10).max(300);
 
-export const browserCaptchaSolverSchema = z
-  .object({
-    enabled: z
-      .boolean()
-      .describe("whether automatic captcha handling is enabled."),
-  })
-  .strict();
+export const browserChallengeHandlingSchema = z.strictObject({
+  enabled: z.boolean(),
+});
+
+export function challengeHandlingError(
+  settings: {
+    challenge_handling?: z.infer<typeof browserChallengeHandlingSchema>;
+    captcha_solver?: z.infer<typeof browserChallengeHandlingSchema>;
+    stealth?: boolean;
+  },
+  prefix = "",
+) {
+  const { challenge_handling, captcha_solver, stealth } = settings;
+  if (
+    challenge_handling &&
+    captcha_solver &&
+    challenge_handling.enabled !== captcha_solver.enabled
+  ) {
+    return `${prefix}captcha_solver cannot be combined with a different ${prefix}challenge_handling value.`;
+  }
+  if (
+    stealth === true &&
+    (challenge_handling ?? captcha_solver)?.enabled === false
+  ) {
+    return `${prefix}stealth=true cannot be combined with ${prefix}challenge_handling.enabled=false (or its captcha_solver alias).`;
+  }
+}
 
 export type BrowserExtensionParams = {
   extensions?: z.infer<typeof browserExtensionsSchema>;
@@ -275,7 +295,10 @@ export function buildBrowserUpdateConfig(
   const viewport = buildBrowserViewportUpdate(params);
   if (!viewport.ok) return viewport;
 
-  const startUrl = buildBrowserStartUrl(params.start_url);
+  const startUrl =
+    params.start_url === ""
+      ? configValue("")
+      : buildBrowserStartUrl(params.start_url);
   if (!startUrl.ok) return startUrl;
 
   return configValue({

@@ -150,6 +150,71 @@ describe("manage_projects", () => {
     }
   });
 
+  test("advertises and forwards the browser creation cap only for update_limits", async () => {
+    const updates: unknown[] = [];
+    const { client, close } = await connectTestMcp(registerProjectCapabilities, {
+      projects: {
+        limits: {
+          retrieve: async () => ({ max_browser_creates_per_minute: 60 }),
+          update: async (
+            project: string,
+            body: { max_browser_creates_per_minute?: number | null },
+          ) => {
+            updates.push([project, body]);
+            const cap = body.max_browser_creates_per_minute;
+            return { max_browser_creates_per_minute: cap === 0 ? null : cap };
+          },
+        },
+      },
+    });
+    const call = (action: string, args = {}) =>
+      client.callTool({
+        name: "manage_projects",
+        arguments: { action, project: "billing", ...args },
+      });
+    const updateWithCap = (max_browser_creates_per_minute: number | null) =>
+      call("update_limits", { max_browser_creates_per_minute });
+    try {
+      const tool = (await client.listTools()).tools.find(
+        ({ name }) => name === "manage_projects",
+      );
+      expect(
+        tool?.inputSchema.properties?.max_browser_creates_per_minute,
+      ).toMatchObject({
+        anyOf: [{ type: "integer", minimum: 0 }, { type: "null" }],
+        description: expect.stringContaining("per minute"),
+      });
+      expect(toolResultJSON(await call("get_limits"))).toMatchObject({
+        max_browser_creates_per_minute: 60,
+        note: expect.stringContaining("organization rate limits still apply"),
+      });
+      for (const cap of [60, 0, null]) {
+        const result = await updateWithCap(cap);
+        expect(result.isError).toBeUndefined();
+        expect(toolResultJSON(result).max_browser_creates_per_minute).toBe(
+          cap === 0 ? null : cap,
+        );
+      }
+      for (const cap of [-1, 1.5]) {
+        expect((await updateWithCap(cap)).isError).toBe(true);
+      }
+      expect(
+        (await call("get_limits", { max_browser_creates_per_minute: 0 })).isError,
+      ).toBe(true);
+      expect(
+        (await call("update_limits", { max_concurrent_sessions: 12 })).isError,
+      ).toBeUndefined();
+      expect(updates).toEqual([
+        ["billing", { max_browser_creates_per_minute: 60 }],
+        ["billing", { max_browser_creates_per_minute: 0 }],
+        ["billing", { max_browser_creates_per_minute: null }],
+        ["billing", { max_concurrent_sessions: 12 }],
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
   test("does not mutate organization limits from a project connection", async () => {
     const { client, close } = await connectTestMcp(
       registerProjectCapabilities,

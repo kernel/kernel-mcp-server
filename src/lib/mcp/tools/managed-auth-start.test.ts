@@ -132,22 +132,22 @@ describe("managed-auth start/resume state machine", () => {
     });
   });
 
-  test("secure App login forwards the selected proxy and site-compatibility setting", async () => {
+  test("secure App login forwards the selected proxy and challenge handling", async () => {
     const initial = connection();
     const { client, calls } = fakeClient({ initial });
+    const browser = {
+      proxy: { mode: "auto" as const },
+      challenge_handling: { enabled: false },
+      stealth: false,
+    };
     await beginAuthLogin(client, {
       mode: "new_login",
       domain: "example.com",
       profile_name: "work",
-      proxy: { mode: "direct" },
-      stealth: false,
+      ...browser,
     });
-    expect(calls.createParams).toMatchObject({
-      browser: { proxy: { mode: "direct" }, stealth: false },
-    });
-    expect(calls.loginParams).toMatchObject({
-      browser: { proxy: { mode: "direct" }, stealth: false },
-    });
+    expect(calls.createParams).toMatchObject({ browser });
+    expect(calls.loginParams).toMatchObject({ browser });
   });
 
   test("explicit reauth starts login even when authenticated", async () => {

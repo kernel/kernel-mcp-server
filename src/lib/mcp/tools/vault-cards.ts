@@ -35,17 +35,21 @@ export function registerVaultCardTools(
       description:
         'configure card requests in a per-end-user vault; this tool does not submit merchant payments. link checkout order: reach the final checkout page in a browser with this vault attached; "create" the card; after explicit approval, "authorize" with browser_id (browser session id) and page_url; share the approval url, then get the item until fill is advertised; fill as advertised and submit the checkout yourself. read available_operations descriptions for exact inputs and recovery. "update" can change a link card until it is authorized at a checkout; after that it returns 409: delete the card and create a new one. checkout inspection errors occur before a payment request: ' +
         linkCheckoutRecovery +
-        ' declined, expired, or recovery_required cards need state reconciliation or a separately approved replacement; never repeat an unclear payment without checking merchant orders. shop pay follows the same create/authorize/fill/submit order; the card\'s guidance covers billing fill and confirm_transaction. KERNEL cards here are wallet-funded. creating KERNEL cards from caller-supplied single-use card details is intentionally unavailable through mcp; existing single-use cards use manage_vault_items. payment_method_id may explicitly select a method from the wallet\'s payment_methods expansion; omission uses only the legacy default. KERNEL and vgs authorize accept browser_id without page_url: wait until fill appears in available_operations, then open payment (or reload with cache disabled if open). billing_* fields may return field_unavailable before any write. after an observed merchant outcome, invoke advertised confirm_transaction once with status, transaction_type, amount, matching currency (any case), and occurred_at. only an advertised restart_verification may be invoked, with fresh user approval, for recovery_required. do not retry uncertain payment operations; deletion never proves no payment occurred. action urls go only to the intended user and must not be opened or logged. never accept card numbers, cvc, expiration, api keys, or capability urls in inputs. mode is determined by the wallet credentials, not a per-item test flag. "create" is idempotent by immutable key; "update" replaces the requested spec but never authorizes. pending issuance updates preserve omitted optional fields and clear explicit empty lists where the provider permits edits; uncertain updates enter recovery_required and must not be retried. agentcard reusable cards support optional display-only line_items and totals; they do not change the approved or charged amount. optional checkout_origin is forwarded for eligible autopilot matching; KERNEL does not compare it with the browser page, and prepared checkout uses preparation.merchant_origin. vgs cards are provisioned only through a trusted backend api/sdk; existing cards accept optional browser_id (no page_url) and mcp never returns aliases. requests are not automatically retried.',
+        ' declined, expired, or recovery_required cards need state reconciliation or a separately approved replacement; never repeat an unclear payment without checking merchant orders. shop pay follows the same create/authorize/fill/submit order; the card\'s guidance covers billing fill and confirm_transaction. KERNEL cards here are wallet-funded. creating KERNEL cards from caller-supplied single-use card details is intentionally unavailable through mcp; for an existing single-use card, use manage_vault_items action "invoke" with operation "fill" when advertised. payment_method_id may explicitly select a method from the wallet\'s payment_methods expansion; omission uses only the legacy default. billing_* fields may return field_unavailable before any write. after an observed merchant outcome, use manage_vault_items action "invoke" with operation "confirm_transaction" once, when advertised. for recovery_required, use the same action with operation "restart_verification" only when advertised and with fresh user approval. do not retry uncertain payment operations; deletion never proves no payment occurred. action urls go only to the intended user and must not be opened or logged. never accept card numbers, cvc, expiration, api keys, or capability urls in inputs. mode is determined by the wallet credentials, not a per-item test flag. "create" is idempotent by immutable key; "update" replaces the requested spec but never authorizes. pending issuance updates preserve omitted optional fields and clear explicit empty lists where the provider permits edits; uncertain updates enter recovery_required and must not be retried. agentcard reusable cards support optional display-only line_items and totals; they do not change the approved or charged amount. optional checkout_origin is forwarded for eligible autopilot matching; KERNEL does not compare it with the browser page, and prepared checkout uses preparation.merchant_origin. vgs cards are provisioned only through a trusted backend api/sdk; mcp never returns aliases. requests are not automatically retried.',
       inputSchema: vaultToolInput({
         ...vaultItemSchema,
         key: vaultKeySchema(),
         action: z.enum(["create", "update", "authorize"]),
-        provider: vaultProviderSchema.optional(),
+        provider: vaultProviderSchema
+          .describe(
+            "(create, update) card provider. (authorize) optional; omit for an existing vgs card.",
+          )
+          .optional(),
         browser_id: z
           .string()
           .min(1)
           .describe(
-            "(authorize) attached browser session id. link/shop_pay need page_url at checkout; KERNEL/vgs take browser_id alone (wait for fill in available_operations; reload cache-disabled if open).",
+            "(authorize) session id of the browser that will pay; it must have this vault attached. link and shop_pay take browser_id and page_url together, or neither. KERNEL and vgs take browser_id without page_url and need no card-form selectors.",
           )
           .optional(),
         page_url: z
@@ -177,7 +181,7 @@ export function registerVaultCardTools(
             checkout.data.page_url !== undefined
           )
             return errorResponse(
-              `${provider} cards accept browser_id but not page_url; pass browser_id alone and wait until fill appears in available_operations before opening the payment step (if already open, reload with the browser cache disabled before calling fill).`,
+              `${provider} cards accept browser_id but not page_url; pass browser_id alone.`,
             );
           if (
             !current.available_operations.some((op) => op.type === "authorize")

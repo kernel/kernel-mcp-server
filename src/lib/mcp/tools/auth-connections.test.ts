@@ -145,7 +145,23 @@ describe("manage_auth_connections programmatic surface", () => {
         });
       }
 
-      expect(browser?.properties?.telemetry).toBeDefined();
+      expect(browser?.properties?.challenge_handling).toMatchObject({
+        required: ["enabled"],
+        properties: { enabled: { type: "boolean" } },
+      });
+      expect(browser?.properties?.telemetry).toMatchObject({
+        properties: {
+          browser: {
+            properties: {
+              network: {
+                description: expect.stringContaining(
+                  "stays off on browsers linked to a vault with 1password items",
+                ),
+              },
+            },
+          },
+        },
+      });
       expect(JSON.stringify(tool?.inputSchema)).not.toContain('"$ref"');
     } finally {
       await close();
@@ -302,6 +318,7 @@ describe("manage_auth_connections programmatic surface", () => {
     try {
       const extra = { authInfo: { token: "test-token" } };
       const browser = {
+        challenge_handling: { enabled: false },
         captcha_solver: { enabled: false },
         proxy: { name: "residential" },
         region: "eu-west",
@@ -321,7 +338,10 @@ describe("manage_auth_connections programmatic surface", () => {
         {
           action: "update",
           id: "conn_1",
-          browser: { proxy: { mode: "direct" } },
+          browser: {
+            challenge_handling: { enabled: false },
+            proxy: { mode: "auto" },
+          },
         },
         extra,
       );
@@ -329,14 +349,27 @@ describe("manage_auth_connections programmatic surface", () => {
         {
           action: "login",
           id: "conn_1",
-          browser: { proxy: { id: "proxy_1" } },
+          browser: {
+            challenge_handling: { enabled: false },
+            proxy: { id: "proxy_1" },
+          },
         },
         extra,
       );
       expect(bodies).toEqual([
         { domain: "example.com", profile_name: "work", browser },
-        { browser: { proxy: { mode: "direct" } } },
-        { browser: { proxy: { id: "proxy_1" } } },
+        {
+          browser: {
+            challenge_handling: { enabled: false },
+            proxy: { mode: "auto" },
+          },
+        },
+        {
+          browser: {
+            challenge_handling: { enabled: false },
+            proxy: { id: "proxy_1" },
+          },
+        },
       ]);
     } finally {
       kernelClientMock.factory = () => unusedKernelClient;
@@ -449,6 +482,17 @@ describe("manage_auth_connections programmatic surface", () => {
           },
         },
         "browser.stealth=true cannot be combined",
+      ],
+      [
+        {
+          action: "login",
+          id: "conn_1",
+          browser: {
+            challenge_handling: { enabled: false },
+            captcha_solver: { enabled: true },
+          },
+        },
+        "browser.captcha_solver cannot be combined with a different browser.challenge_handling value",
       ],
     ];
     for (const [params, message] of cases) {
@@ -837,7 +881,46 @@ describe("manage_auth_connections programmatic surface", () => {
     }
   });
 
-  test("timeline returns the paginated event history", async () => {
+  test("get preserves diagnostics and distinguishes health verdict from status", async () => {
+    const { handler } = captureHandler();
+    const latest = connection({
+      flow_status: "EXPIRED",
+      phase: "log_in",
+      error_code: "session_expired",
+      error_detail: "The sign-in prompt expired.",
+      page_url: "https://example.com/login",
+      last_health_check: {
+        id: "check_1",
+        at: "2026-08-31T00:00:00Z",
+        status: "AUTHENTICATED",
+        result: "INCONCLUSIVE",
+        evidence: "none",
+      },
+    });
+    kernelClientMock.factory = () => ({
+      auth: { connections: { retrieve: async () => latest } },
+    });
+    try {
+      const result = await handler(
+        { action: "get", id: latest.id },
+        { authInfo: { token: "test-token" } },
+      );
+      const { note, ...body } = JSON.parse(result.content[0].text);
+      expect(body).toEqual(latest);
+      expect(note).toContain(
+        "INCONCLUSIVE and transient FAILED checks retain the prior status",
+      );
+      expect(note).toContain("failed or expired attempts");
+      const safe = toSafeAuthConnection(latest);
+      expect(safe).not.toHaveProperty("error_detail");
+      expect(safe).not.toHaveProperty("page_url");
+      expect(safe).not.toHaveProperty("last_health_check");
+    } finally {
+      kernelClientMock.factory = () => unusedKernelClient;
+    }
+  });
+
+  test("timeline returns health check results with paginated event history", async () => {
     const { handler } = captureHandler();
     kernelClientMock.factory = () => ({
       auth: {
@@ -856,6 +939,9 @@ describe("manage_auth_connections programmatic surface", () => {
                   type: "health_check",
                   status: "AUTHENTICATED",
                   timestamp: "2026-08-31T00:00:00Z",
+                  result: "INCONCLUSIVE",
+                  evidence: "none",
+                  page_url: "https://example.com/account",
                 },
               ],
               has_more: false,
@@ -877,8 +963,20 @@ describe("manage_auth_connections programmatic surface", () => {
         { authInfo: { token: "test-token" } },
       );
       const json = JSON.parse(result.content[0].text);
-      expect(json.items).toHaveLength(1);
-      expect(json.items[0].id).toBe("check_1");
+      expect(json).toMatchObject({
+        has_more: false,
+        next_offset: null,
+        note: expect.stringContaining("use result for the verdict"),
+        items: [
+          {
+            id: "check_1",
+            status: "AUTHENTICATED",
+            result: "INCONCLUSIVE",
+            evidence: "none",
+            page_url: "https://example.com/account",
+          },
+        ],
+      });
     } finally {
       kernelClientMock.factory = () => unusedKernelClient;
     }

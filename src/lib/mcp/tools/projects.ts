@@ -20,7 +20,7 @@ import {
 import { paginationParams } from "@/lib/mcp/schemas";
 
 const projectLimitsNote =
-  'concurrent_sessions_used counts active on-demand browsers and pool reservations in this project. compare it to max_concurrent_sessions, or, when there is no override, default_project_max_concurrent_sessions from manage_projects action "get_org_limits".';
+  'concurrent_sessions_used counts active on-demand browsers and pool reservations in this project. compare it to max_concurrent_sessions, or, when there is no override, default_project_max_concurrent_sessions from manage_projects action "get_org_limits". a null max_browser_creates_per_minute means no project rate cap; organization rate limits still apply.';
 
 export function registerProjectCapabilities(
   server: McpServer,
@@ -88,6 +88,15 @@ export function registerProjectCapabilities(
             "(update_limits) concurrent on-demand sessions plus pool reservations. set 0 to remove the cap.",
           )
           .optional(),
+        max_browser_creates_per_minute: z
+          .number()
+          .int()
+          .min(0)
+          .nullable()
+          .describe(
+            "(update_limits) maximum on-demand browser creations per minute in this project. set 0 to remove the cap; omit to leave unchanged.",
+          )
+          .optional(),
         default_project_max_concurrent_sessions: z
           .number()
           .int()
@@ -116,6 +125,14 @@ export function registerProjectCapabilities(
     async (params, ctx) => {
       if (!ctx.http?.authInfo) throw new Error("authentication required");
       const auth = ctx.http.authInfo;
+      if (
+        params.action !== "update_limits" &&
+        params.max_browser_creates_per_minute !== undefined
+      ) {
+        return errorResponse(
+          "error: max_browser_creates_per_minute is only for update_limits.",
+        );
+      }
       if (
         params.action !== "update_org_limits" &&
         params.default_project_max_concurrent_sessions !== undefined
@@ -260,6 +277,10 @@ export function registerProjectCapabilities(
             if (params.max_concurrent_sessions !== undefined) {
               updateParams.max_concurrent_sessions =
                 params.max_concurrent_sessions;
+            }
+            if (params.max_browser_creates_per_minute !== undefined) {
+              updateParams.max_browser_creates_per_minute =
+                params.max_browser_creates_per_minute;
             }
             if (Object.keys(updateParams).length === 0) {
               return errorResponse(

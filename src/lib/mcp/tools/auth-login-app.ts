@@ -1,5 +1,6 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
+import { browserChallengeHandlingSchema } from "@/lib/mcp/browser-config";
 import { MANAGED_AUTH_APP_HTML } from "@/lib/mcp/apps/generated/managed-auth-app";
 import { mcpAppsAuthSubject } from "@/lib/mcp-apps-marker";
 import { createKernelClient } from "@/lib/mcp/kernel-client";
@@ -72,9 +73,14 @@ const authLoginInputSchema = (
       .default(true),
     browser: z
       .object({
+        challenge_handling: browserChallengeHandlingSchema
+          .describe(
+            "automatic handling of challenges such as captchas for authorized logins. supplying it alone suppresses the legacy site-compatibility default. enabling it keeps direct egress; turning it off switches KERNEL's default compatibility proxy to direct egress. omit on reauth to inherit.",
+          )
+          .optional(),
         proxy: proxyConfigSchema()
           .describe(
-            "proxy egress, set with exactly one of id, name, or mode. id or name selects that proxy; mode direct forces direct egress; mode default restores the default egress.",
+            "egress with exactly one of mode, id, or name. omit for egress based on the compatibility settings on a new connection or to inherit on reauth.",
           )
           .optional(),
         region: z
@@ -84,7 +90,7 @@ const authLoginInputSchema = (
         stealth: z
           .boolean()
           .describe(
-            "whether the managed-auth browser session uses site-compatibility settings. defaults to true for a new login; omitted on reauth inherits the connection setting.",
+            "deprecated: use browser.challenge_handling and browser.proxy instead. on a new connection, enables challenge handling and KERNEL's default compatibility proxy unless proxy is set; defaults to true when neither this flag nor challenge_handling is set. it does not change an existing proxy, and cannot combine with challenge_handling.enabled=false.",
           )
           .optional(),
         telemetry: managedAuthBrowserTelemetrySchema
@@ -155,6 +161,9 @@ function inputFromParams(params: AuthLoginParams): AuthLoginInput {
     record_session: params.record_session ?? true,
     browser_telemetry: telemetry ?? { enabled: true },
     ...(region && { region }),
+    ...(browser?.challenge_handling !== undefined && {
+      challenge_handling: browser.challenge_handling,
+    }),
     ...(stealth !== undefined && { stealth }),
     ...(proxy && { proxy }),
   };

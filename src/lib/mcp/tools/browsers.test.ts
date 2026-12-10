@@ -719,7 +719,7 @@ describe("manage_browsers proxy routes", () => {
       });
       expect(result.isError).toBe(true);
       expect(toolResultText(result)).toContain(
-        'clear_proxy was removed; use `proxy: { mode: "default" }` instead.',
+        'clear_proxy was removed; use `proxy: { mode: "auto" }` instead.',
       );
       expect(updates).toBe(0);
     } finally {
@@ -1017,6 +1017,7 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
         storage: { enabled: false },
       };
       const extensions = [{ id: "ext_1" }, { name: "second-extension" }];
+      const stopNetworkCapture = { browser: { network: { enabled: false } } };
       await client.callTool({
         name: "manage_browsers",
         arguments: {
@@ -1055,6 +1056,16 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
         },
       });
 
+      const disabled = await client.callTool({
+        name: "manage_browsers",
+        arguments: {
+          action: "update",
+          session_id: "brr_123",
+          telemetry: stopNetworkCapture,
+        },
+      });
+      expect(disabled.isError).toBeUndefined();
+
       expect(creates).toEqual([
         {
           headless: false,
@@ -1082,6 +1093,7 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
             },
           },
         ],
+        ["brr_123", { telemetry: stopNetworkCapture }],
       ]);
     } finally {
       await close();
@@ -1190,7 +1202,7 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
     }
   });
 
-  test("forwards explicit detail flags and leaves opt-in cost off by default", async () => {
+  test("returns usage without opting in to cost and preserves explicit flags", async () => {
     const calls: unknown[] = [];
     const { client, close } = await connectTestMcp(
       registerBrowserCapabilities,
@@ -1198,7 +1210,13 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
         browsers: {
           retrieve: async (...args: unknown[]) => {
             calls.push(args);
-            return { session_id: String(args[0]) };
+            return {
+              session_id: String(args[0]),
+              usage: { uptime_ms: 0 },
+              challenge_handling: { enabled: false },
+              captcha_solver: { enabled: false },
+              proxy: { mode: "auto" },
+            };
           },
         },
       },
@@ -1214,13 +1232,22 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
           include_cost: false,
         },
       });
-      await client.callTool({
+      const active = await client.callTool({
         name: "manage_browsers",
         arguments: {
           action: "get",
           session_id: "brr_active",
         },
       });
+      const detail = toolResultJSON(active);
+      expect(detail).toMatchObject({
+        usage: { uptime_ms: 0 },
+        challenge_handling: { enabled: false },
+        captcha_solver: { enabled: false },
+        proxy: { mode: "auto" },
+        note: expect.stringContaining('once usage_status is "ready"'),
+      });
+      expect(detail).not.toHaveProperty("cost");
       await client.callTool({
         name: "manage_browsers",
         arguments: {
@@ -1240,8 +1267,8 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
   });
 });
 
-describe("manage_browsers captcha solving and fingerprint overrides", () => {
-  test("updates the live solver, preserving false and leaving omitted controls out", async () => {
+describe("manage_browsers challenge handling and fingerprint overrides", () => {
+  test("updates live challenge handling and retains the legacy alias", async () => {
     const calls: unknown[] = [];
     const { client, close } = await connectTestMcp(
       registerBrowserCapabilities,
@@ -1259,12 +1286,15 @@ describe("manage_browsers captcha solving and fingerprint overrides", () => {
         ({ name }) => name === "manage_browsers",
       );
       expect(
-        tool?.inputSchema.properties?.captcha_solver_enabled,
+        tool?.inputSchema.properties?.challenge_handling_enabled,
       ).toMatchObject({
         type: "boolean",
         description: expect.stringContaining(
-          "available only on browsers launched with automatic captcha handling and on macos browsers",
+          "available for browsers created with challenge handling and for macos browsers",
         ),
+      });
+      expect(tool?.inputSchema.properties?.proxy).toMatchObject({
+        properties: { mode: { enum: ["direct", "auto", "default"] } },
       });
       const call = (action: string, params: Record<string, unknown>) =>
         client.callTool({
@@ -1272,28 +1302,48 @@ describe("manage_browsers captcha solving and fingerprint overrides", () => {
           arguments: { action, session_id: "browser_1", ...params },
         });
       for (const params of [
-        { captcha_solver_enabled: false },
-        { captcha_solver_enabled: true },
+        { challenge_handling_enabled: false, proxy: { mode: "auto" } },
+        { captcha_solver_enabled: true, proxy: { mode: "default" } },
+        { challenge_handling_enabled: false, captcha_solver_enabled: false },
         { name: "renamed" },
       ]) {
         expect((await call("update", params)).isError).toBeUndefined();
       }
       expect(
-        (await call("get", { captcha_solver_enabled: false })).isError,
+        (await call("get", { challenge_handling_enabled: false })).isError,
       ).toBe(true);
       expect(
-        (await call("update", { captcha_solver: { enabled: false } })).isError,
+        (await call("update", { challenge_handling: { enabled: false } }))
+          .isError,
+      ).toBe(true);
+      expect(
+        (
+          await call("update", {
+            challenge_handling_enabled: false,
+            captcha_solver_enabled: true,
+          })
+        ).isError,
       ).toBe(true);
       expect(calls).toEqual([
-        ["browser_1", { captcha_solver_enabled: false }],
-        ["browser_1", { captcha_solver_enabled: true }],
+        [
+          "browser_1",
+          { challenge_handling_enabled: false, proxy: { mode: "auto" } },
+        ],
+        [
+          "browser_1",
+          { captcha_solver_enabled: true, proxy: { mode: "default" } },
+        ],
+        [
+          "browser_1",
+          { challenge_handling_enabled: false, captcha_solver_enabled: false },
+        ],
         ["browser_1", { name: "renamed" }],
       ]);
     } finally {
       await close();
     }
   });
-  test("forwards captcha_solver false and rejects update-time or conflicting settings", async () => {
+  test("forwards create challenge handling and invocation linkage", async () => {
     const creates: unknown[] = [];
     let updates = 0;
     const { client, close } = await connectTestMcp(
@@ -1313,15 +1363,29 @@ describe("manage_browsers captcha solving and fingerprint overrides", () => {
     );
 
     try {
-      const created = await client.callTool({
-        name: "manage_browsers",
-        arguments: {
-          action: "create",
-          captcha_solver: { enabled: false },
-        },
+      const { tools } = await client.listTools();
+      const fields = tools.find(({ name }) => name === "manage_browsers")
+        ?.inputSchema.properties;
+      expect(fields?.challenge_handling).toMatchObject({
+        required: ["enabled"],
+        properties: { enabled: { type: "boolean" } },
       });
-      expect(created.isError).toBeFalsy();
-      expect(creates).toEqual([{ captcha_solver: { enabled: false } }]);
+      expect(fields?.invocation_id).toMatchObject({
+        type: "string",
+        minLength: 1,
+      });
+      const config = {
+        challenge_handling: { enabled: false },
+        proxy: { mode: "auto" },
+        invocation_id: "inv_123",
+      };
+      for (const settings of [config, { captcha_solver: { enabled: false } }]) {
+        const created = await client.callTool({
+          name: "manage_browsers",
+          arguments: { action: "create", ...settings },
+        });
+        expect(created.isError).toBeFalsy();
+      }
 
       for (const arguments_ of [
         {
@@ -1334,6 +1398,19 @@ describe("manage_browsers captcha solving and fingerprint overrides", () => {
           session_id: "brr_123",
           captcha_solver: { enabled: true },
         },
+        {
+          action: "create",
+          stealth: true,
+          challenge_handling: { enabled: false },
+        },
+        {
+          action: "create",
+          challenge_handling: { enabled: false },
+          captcha_solver: { enabled: true },
+        },
+        { action: "update", session_id: "brr_123", invocation_id: "inv_123" },
+        { action: "create", start_url: "" },
+        { action: "get", session_id: "brr_123", start_url: "" },
       ]) {
         expect(
           (
@@ -1344,6 +1421,7 @@ describe("manage_browsers captcha solving and fingerprint overrides", () => {
           ).isError,
         ).toBe(true);
       }
+      expect(creates).toEqual([config, { captcha_solver: { enabled: false } }]);
       expect(updates).toBe(0);
     } finally {
       await close();
@@ -1387,7 +1465,7 @@ describe("manage_browsers captcha solving and fingerprint overrides", () => {
         arguments: {
           action: "create",
           fingerprint: { os: "linux" },
-          captcha_solver: { enabled: true },
+          challenge_handling: { enabled: true },
           headless: false,
           gpu: false,
         },
@@ -1416,7 +1494,7 @@ describe("manage_browsers captcha solving and fingerprint overrides", () => {
       expect(creates).toEqual([
         {
           fingerprint: { os: "linux" },
-          captcha_solver: { enabled: true },
+          challenge_handling: { enabled: true },
           headless: false,
           gpu: false,
         },
@@ -1549,7 +1627,7 @@ describe("manage_browsers host platform", () => {
         "the reported browser os override changes only what a linux browser reports to sites",
       );
       expect(platform?.description).toContain(
-        "active paid start-up or enterprise plan",
+        "active start-up or enterprise plan (including start-up trials)",
       );
       expect(platform?.description).toContain("profile_id/profile_name");
       expect(platform?.description).toContain(
@@ -2490,9 +2568,14 @@ describe("manage_browsers id or name", () => {
 
       await client.callTool({
         name: "manage_browsers",
-        arguments: { action: "update", session_id: "brr_123", name: "" },
+        arguments: {
+          action: "update",
+          session_id: "brr_123",
+          name: "",
+          start_url: "",
+        },
       });
-      expect(updateCalls[1]).toEqual(["brr_123", { name: "" }]);
+      expect(updateCalls[1]).toEqual(["brr_123", { name: "", start_url: "" }]);
     } finally {
       await close();
     }

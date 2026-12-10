@@ -1,6 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { browserCaptchaSolverSchema } from "@/lib/mcp/browser-config";
+import {
+  browserChallengeHandlingSchema,
+  challengeHandlingError,
+} from "@/lib/mcp/browser-config";
 import { createKernelClient } from "@/lib/mcp/kernel-client";
 import { authConnectionCreateStorageNote } from "@/lib/mcp/profile-storage";
 import {
@@ -10,6 +13,7 @@ import {
 import { managedAuthBrowserTelemetrySchema } from "@/lib/mcp/tools/managed-auth-telemetry";
 import {
   errorResponse,
+  itemsJsonResponse,
   jsonResponse,
   paginatedJsonResponse,
   textResponse,
@@ -26,6 +30,11 @@ import {
   projectForOperation,
   projectSelectionInputSchema,
 } from "@/lib/mcp/project-selection";
+
+const healthCheckResultNote =
+  "status is the connection state after the check, not the check outcome. use result for the verdict: INCONCLUSIVE and transient FAILED checks retain the prior status, while terminal configuration failures set NEEDS_AUTH. evidence is the strongest visible session signal reported.";
+const authAttemptFailureNote =
+  "failed or expired attempts may include error_code and error_message. phase is where the attempt stopped, error_detail is the scrubbed blocker, and page_url omits query and fragment. for baa and zdr organizations, error_detail is omitted and page_url is host-only.";
 
 // The additive wait action returns a sanitized snapshot (safeJsonResponse);
 // every pre-existing action keeps its established raw response shape.
@@ -178,14 +187,19 @@ export function registerAuthConnectionTools(server: McpServer) {
                 "(create, update only) browser locale for future managed-auth sessions. not supported as a per-login override.",
               )
               .optional(),
-            captcha_solver: browserCaptchaSolverSchema
+            challenge_handling: browserChallengeHandlingSchema
               .describe(
-                "automatic captcha handling for authorized login flows. supplied alone, it disables the deprecated compatibility default. it does not select egress; proxy.mode=default selects KERNEL's compatibility proxy. false preserves direct egress or moves off that proxy. omit on update to keep or on login to inherit.",
+                "automatic handling of challenges such as captchas for authorized logins. supplying it alone suppresses the legacy site-compatibility default. enabling it leaves direct egress unchanged; turning it off switches KERNEL's default compatibility proxy to direct egress. omit on update to keep or on login to inherit.",
+              )
+              .optional(),
+            captcha_solver: browserChallengeHandlingSchema
+              .describe(
+                "deprecated: use browser.challenge_handling instead. both fields may be supplied only with the same value.",
               )
               .optional(),
             proxy: proxyConfigSchema()
               .describe(
-                "egress with exactly one of id, name, or mode; selection does not change automatic captcha handling. direct forces direct egress; default uses KERNEL's compatibility proxy when handling is enabled, otherwise direct. omit on create to derive egress from the compatibility settings, or on update/login to preserve or inherit.",
+                "egress with exactly one of mode, id, or name. omit on create to derive egress from the compatibility settings, on update to keep, or on login to inherit the connection default.",
               )
               .optional(),
             region: z
@@ -197,7 +211,7 @@ export function registerAuthConnectionTools(server: McpServer) {
             stealth: z
               .boolean()
               .describe(
-                "deprecated site-compatibility setting for authorized login flows. combines automatic captcha handling with KERNEL's compatibility proxy unless proxy is set. defaults true on create only when neither compatibility option nor captcha_solver is supplied; incompatible with captcha_solver.enabled=false. omit on update/login to preserve or inherit.",
+                "deprecated: use browser.challenge_handling and browser.proxy instead. true enables challenge handling with KERNEL's default compatibility proxy on create unless proxy is set. defaults to true on create when neither this flag nor challenge_handling (or its alias) is set. setting true does not change an existing proxy; use browser.proxy.mode=auto for default proxy selection. cannot combine with challenge_handling.enabled=false.",
               )
               .optional(),
             telemetry: managedAuthBrowserTelemetrySchema
@@ -207,7 +221,7 @@ export function registerAuthConnectionTools(server: McpServer) {
               .optional(),
           })
           .describe(
-            "managed-auth browser settings. create/update set defaults; login may override captcha_solver, proxy, region, the deprecated compatibility option, and telemetry, but not location.",
+            "managed-auth browser settings. create/update set defaults; login may override challenge_handling, proxy, region, telemetry, and the legacy compatibility flag, but not location.",
           )
           .optional(),
         browser_telemetry: managedAuthBrowserTelemetrySchema
@@ -230,7 +244,7 @@ export function registerAuthConnectionTools(server: McpServer) {
         proxy_mode: z
           .enum(["direct", "default"])
           .describe(
-            "deprecated: use `browser.proxy.mode` instead. (create, update, login) proxy mode. direct disables proxy egress; default restores the session's default proxy setting.",
+            "deprecated: use `browser.proxy.mode` instead. (create, update, login) direct disables proxy egress; default is the legacy alias of auto.",
           )
           .optional(),
         domain_filter: z
@@ -412,13 +426,20 @@ export function registerAuthConnectionTools(server: McpServer) {
               proxyConfigError("browser.proxy", params.browser.proxy));
           if (error) return errorResponse(`error: ${error}`);
           if (
-            params.browser.stealth === true &&
-            params.browser.captcha_solver?.enabled === false
+            params.browser.challenge_handling !== undefined &&
+            params.action !== "create" &&
+            params.action !== "update" &&
+            params.action !== "login"
           ) {
             return errorResponse(
-              "error: browser.stealth=true cannot be combined with browser.captcha_solver.enabled=false.",
+              "error: browser.challenge_handling applies only to create, update, and login.",
             );
           }
+          const challengeError = challengeHandlingError(
+            params.browser,
+            "browser.",
+          );
+          if (challengeError) return errorResponse(`error: ${challengeError}`);
         }
         if (params.skill_mode !== undefined && params.action !== "login") {
           return errorResponse("error: skill_mode is login-only.");
@@ -495,7 +516,15 @@ export function registerAuthConnectionTools(server: McpServer) {
             const connection = await client.auth.connections.retrieve(
               params.id,
             );
-            return jsonResponse(connection);
+            const note = [
+              connection.last_health_check &&
+                `in last_health_check, ${healthCheckResultNote}`,
+              (connection.flow_status === "FAILED" ||
+                connection.flow_status === "EXPIRED") && authAttemptFailureNote,
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return jsonResponse(note ? { ...connection, note } : connection);
           }
           case "update": {
             if (!params.id)
@@ -671,7 +700,23 @@ export function registerAuthConnectionTools(server: McpServer) {
               ...(params.limit !== undefined && { limit: params.limit }),
               ...(params.offset !== undefined && { offset: params.offset }),
             });
-            return paginatedJsonResponse(page);
+            const items = page.getPaginatedItems();
+            const note = [
+              items.some((event) => event.type === "health_check") &&
+                `for health_check events, ${healthCheckResultNote}`,
+              items.some(
+                (event) =>
+                  event.type !== "health_check" &&
+                  (event.status === "FAILED" || event.status === "EXPIRED"),
+              ) && authAttemptFailureNote,
+            ]
+              .filter(Boolean)
+              .join(" ");
+            return itemsJsonResponse(items, {
+              has_more: page.has_more,
+              next_offset: page.next_offset,
+              note,
+            });
           }
           case "wait": {
             if (!params.id && (!params.domain_filter || !params.profile_name)) {

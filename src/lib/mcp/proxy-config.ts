@@ -4,7 +4,12 @@ export function proxyConfigSchema() {
   return z.object({
     id: z.string().min(1).optional(),
     name: z.string().min(1).optional(),
-    mode: z.enum(["direct", "default"]).optional(),
+    mode: z
+      .enum(["direct", "auto", "default"])
+      .describe(
+        '"direct" uses no proxy. "auto" uses KERNEL\'s default compatibility proxy when challenge handling is enabled, otherwise direct egress. "default" is a deprecated alias of "auto"; responses use "auto".',
+      )
+      .optional(),
   });
 }
 
