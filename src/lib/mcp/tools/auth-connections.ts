@@ -189,7 +189,7 @@ export function registerAuthConnectionTools(server: McpServer) {
               .optional(),
             challenge_handling: browserChallengeHandlingSchema
               .describe(
-                "automatic handling of challenges such as captchas for authorized logins. supplying it alone suppresses the legacy site-compatibility default. enabling it leaves direct egress unchanged; turning it off switches KERNEL's default compatibility proxy to direct egress. omit on update to keep or on login to inherit.",
+                "(create, update, login) automatic handling of challenges such as captchas for authorized logins. supplying it alone suppresses the legacy site-compatibility default. enabling it leaves direct egress unchanged; turning it off switches KERNEL's default compatibility proxy to direct egress. omit on update to keep or on login to inherit.",
               )
               .optional(),
             captcha_solver: browserChallengeHandlingSchema
