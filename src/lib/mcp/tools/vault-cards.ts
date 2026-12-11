@@ -49,13 +49,13 @@ export function registerVaultCardTools(
           .string()
           .min(1)
           .describe(
-            "(authorize) session id of the browser that will pay; it must have this vault attached. link and shop_pay take browser_id and page_url together, or neither. KERNEL and vgs take browser_id without page_url and need no card-form selectors.",
+            "(authorize) session id of the browser that will pay; it must have this vault attached. link and shop_pay take browser_id and page_url together, or neither. KERNEL and vgs require browser_id on initial authorization (without page_url, no card-form selectors needed); omit when re-checking a pending authorization.",
           )
           .optional(),
         page_url: z
           .string()
           .describe(
-            "(authorize, link/shop_pay) exact current top-level https url of the final checkout page open in browser_id. pass with browser_id, or omit both.",
+            "(authorize, link/shop_pay only) exact current top-level https url of the final checkout page open in browser_id. pass with browser_id, or omit both; not accepted for KERNEL or vgs cards.",
           )
           .optional(),
         spec: z
@@ -181,13 +181,21 @@ export function registerVaultCardTools(
             checkout.data.page_url !== undefined
           )
             return errorResponse(
-              `${provider} cards accept browser_id but not page_url; pass browser_id alone.`,
+              `${provider} cards require browser_id on initial authorization and do not accept page_url; pass browser_id alone.`,
             );
           if (
             !current.available_operations.some((op) => op.type === "authorize")
           )
             return errorResponse(
               `${provider} card does not advertise authorize; inspect item state and events.`,
+            );
+          if (
+            (provider === "kernel" || provider === "vgs") &&
+            current.state.status === "requested" &&
+            checkout.data.browser_id === undefined
+          )
+            return errorResponse(
+              `${provider} cards require browser_id on initial authorization; pass browser_id for a browser with this vault attached.`,
             );
           authorizationSubmitted = true;
           const item = await client.vaults.items.performOperation(

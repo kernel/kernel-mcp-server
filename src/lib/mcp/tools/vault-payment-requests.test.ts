@@ -191,6 +191,10 @@ describe("vault payment requests", () => {
       expect(result.guidance.join(" ")).toContain(
         "bound to spec.payment_method_id",
       );
+      expect(result.hints.invocation[0]).toMatchObject({
+        arguments: { operation: "authorize" },
+        required_inputs: ["browser_id"],
+      });
     } finally {
       await fixture.close();
     }

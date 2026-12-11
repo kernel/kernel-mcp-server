@@ -112,7 +112,7 @@ export function registerVaultItemTools(
           )
           .optional()
           .describe(
-            `(invoke) use only fields required by the advertised operation; never include type, id_or_name, or secret values. fill takes exactly ${fillInputsShape}: browser_id is a session id, page_url is the exact current https top-level url, and fields are ordered field/selector bindings. selectors must match one element across the page and nested frames; timeout_ms is deprecated and ignored. authorize takes ${authorizeInputsShape}: for link and shop pay, pass browser_id and the final checkout page_url together or omit both. KERNEL cards/payment requests and vgs cards accept browser_id alone. the browser must have this vault attached; authorize needs no form selectors. confirm_transaction takes ${confirmTransactionInputsShape}: amount is 0..1000000 minor units (<= approved); currency is a case-insensitive iso 4217 code matching the approval, normalized to uppercase; occurred_at is rfc3339. shop pay accepts only \`PURCHASE\`, \`AUTHORIZATION\`, and \`CAPTURE\`. for \`APPROVED\`, supply order_id (1-255 chars) and/or https order_url (max 2048) if known. for other outcomes, optional failure_code is 1-64 lowercase letters, digits or underscores; \`DECLINED\` accepts only payment_declined and no other status accepts it. shop pay sends these details to shop pay; KERNEL cards store them with the purchase. 1pw_fill takes exactly ${onePasswordFillInputsShape}; target_id selects a page, and entry_id selects a login when the page origin does not identify exactly one. 1pw_access_request_status takes exactly ${onePasswordStatusInputsShape}. 1pw_disconnect takes no inputs. arm_passkey, register_passkey, and disarm_passkey each take exactly ${passkeyInputsShape}; field selects the stored passkey for arm, field selects the empty passkey field for register, and omission disarms all for this item. add_payment_method takes exactly ${addPaymentMethodInputsShape}; remove_payment_method takes exactly ${removePaymentMethodInputsShape}. link_balance_setup takes ${linkBalanceSetupInputsShape}; both values are cents, at least 100, and whole-dollar multiples; desired_transaction_limit is at most 50000, and link refuses a target needing over $150 added. webmcp_invoke requires browser_id, tool_ref, page_url, input, bindings, and optional timeout_sec; serialized input is limited to 64 kib.`,
+            `(invoke) use only fields required by the advertised operation; never include type, id_or_name, or secret values. fill takes exactly ${fillInputsShape}: browser_id is a session id, page_url is the exact current https top-level url, and fields are ordered field/selector bindings. selectors must match one element across the page and nested frames; timeout_ms is deprecated and ignored. authorize takes ${authorizeInputsShape}: for link and shop pay, pass browser_id and the final checkout page_url together or omit both. KERNEL cards/payment requests and vgs cards require browser_id on initial authorization (and do not accept page_url); omit inputs when re-checking a pending authorization. the browser must have this vault attached; authorize needs no form selectors. confirm_transaction takes ${confirmTransactionInputsShape}: amount is 0..1000000 minor units (<= approved); currency is a case-insensitive iso 4217 code matching the approval, normalized to uppercase; occurred_at is rfc3339. shop pay accepts only \`PURCHASE\`, \`AUTHORIZATION\`, and \`CAPTURE\`. for \`APPROVED\`, supply order_id (1-255 chars) and/or https order_url (max 2048) if known. for other outcomes, optional failure_code is 1-64 lowercase letters, digits or underscores; \`DECLINED\` accepts only payment_declined and no other status accepts it. shop pay sends these details to shop pay; KERNEL cards store them with the purchase. 1pw_fill takes exactly ${onePasswordFillInputsShape}; target_id selects a page, and entry_id selects a login when the page origin does not identify exactly one. 1pw_access_request_status takes exactly ${onePasswordStatusInputsShape}. 1pw_disconnect takes no inputs. arm_passkey, register_passkey, and disarm_passkey each take exactly ${passkeyInputsShape}; field selects the stored passkey for arm, field selects the empty passkey field for register, and omission disarms all for this item. add_payment_method takes exactly ${addPaymentMethodInputsShape}; remove_payment_method takes exactly ${removePaymentMethodInputsShape}. link_balance_setup takes ${linkBalanceSetupInputsShape}; both values are cents, at least 100, and whole-dollar multiples; desired_transaction_limit is at most 50000, and link refuses a target needing over $150 added. webmcp_invoke requires browser_id, tool_ref, page_url, input, bindings, and optional timeout_sec; serialized input is limited to 64 kib.`,
           ),
         expand: z
           .array(
@@ -343,6 +343,10 @@ export function registerVaultItemTools(
             const operation = item.available_operations.find(
               (op) => op.type === params.operation,
             );
+            const kernelOrVgsPurchase =
+              kernelCard ||
+              (kernelPayment && item.type === "payment_request") ||
+              vgsPayment;
             if (
               params.operation === "authorize" &&
               (linkPayment || shopPayPayment) &&
@@ -354,13 +358,11 @@ export function registerVaultItemTools(
               );
             if (
               params.operation === "authorize" &&
-              (kernelCard ||
-                (kernelPayment && item.type === "payment_request") ||
-                vgsPayment) &&
+              kernelOrVgsPurchase &&
               authorizeInputs?.page_url !== undefined
             )
               return errorResponse(
-                `${vgsPayment ? "vgs" : "kernel"} ${item.type === "payment_request" ? "payment requests" : "cards"} accept browser_id but not page_url; pass browser_id alone.`,
+                `${vgsPayment ? "vgs" : "kernel"} ${item.type === "payment_request" ? "payment requests" : "cards"} require browser_id on initial authorization and do not accept page_url; pass browser_id alone.`,
               );
             if (
               params.operation === "authorize" &&
@@ -385,6 +387,15 @@ export function registerVaultItemTools(
             if (!operation)
               return errorResponse(
                 "operation is not advertised in available_operations. inspect the item before taking further action.",
+              );
+            if (
+              params.operation === "authorize" &&
+              kernelOrVgsPurchase &&
+              item.state.status === "requested" &&
+              authorizeInputs?.browser_id === undefined
+            )
+              return errorResponse(
+                `${vgsPayment ? "vgs" : "kernel"} ${item.type === "payment_request" ? "payment requests" : "cards"} require browser_id on initial authorization; pass browser_id for a browser with this vault attached.`,
               );
             if (
               (kernelPayment || shopPayPayment) &&

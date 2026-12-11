@@ -905,6 +905,10 @@ describe("configured wallets and recovery", () => {
       ],
       available_expansions: [],
     };
+    const pending = {
+      ...requested,
+      state: { provider: "vgs", status: "pending_authorization" },
+    };
     const ready = {
       ...requested,
       state: { provider: "vgs", status: "ready" },
@@ -914,24 +918,37 @@ describe("configured wallets and recovery", () => {
     };
     const fixture = await connectVaultTest([
       Response.json(requested),
-      Response.json(ready),
       Response.json(requested),
+      Response.json(ready),
+      Response.json(pending),
       Response.json(ready),
       Response.json(requested),
     ]);
     try {
-      const result = await fixture.call("manage_vault_cards", {
+      const missingBrowser = await fixture.call("manage_vault_cards", {
         action: "authorize",
         vault: "checkout",
         key: requested.key,
       });
-      expect(result.isError).not.toBe(true);
-      expect(fixture.requests).toHaveLength(2);
-      expect(fixture.requests[1]).toMatchObject({
-        method: "POST",
-        body: { type: "authorize" },
+      expect(missingBrowser.isError).toBe(true);
+      expect(toolResultText(missingBrowser)).toBe(
+        "vgs cards require browser_id on initial authorization; pass browser_id for a browser with this vault attached.",
+      );
+      expect(fixture.requests).toHaveLength(1);
+
+      const withBrowser = await fixture.call("manage_vault_cards", {
+        action: "authorize",
+        vault: "checkout",
+        key: requested.key,
+        browser_id: "brr_123",
       });
-      const json = toolResultJSON(result);
+      expect(withBrowser.isError).not.toBe(true);
+      expect(fixture.requests).toHaveLength(3);
+      expect(fixture.requests[2]).toMatchObject({
+        method: "POST",
+        body: { type: "authorize", browser_id: "brr_123" },
+      });
+      const json = toolResultJSON(withBrowser);
       expect(json.item).toMatchObject({
         spec: { provider: "vgs", card_mode: "cvc_only" },
         state: { provider: "vgs", status: "ready" },
@@ -946,18 +963,18 @@ describe("configured wallets and recovery", () => {
       expect(guidance).toContain(
         "without chaining, or if early routing fails, routing starts at first fill",
       );
+      expect(guidance).not.toContain("without browser_id");
       expect(guidance).toContain("reload/re-enter it if already open");
 
-      const withBrowser = await fixture.call("manage_vault_cards", {
+      const pendingRecheck = await fixture.call("manage_vault_cards", {
         action: "authorize",
         vault: "checkout",
         key: requested.key,
-        browser_id: "brr_123",
       });
-      expect(withBrowser.isError).not.toBe(true);
-      expect(fixture.requests[3]).toMatchObject({
+      expect(pendingRecheck.isError).not.toBe(true);
+      expect(fixture.requests[4]).toMatchObject({
         method: "POST",
-        body: { type: "authorize", browser_id: "brr_123" },
+        body: { type: "authorize" },
       });
 
       const wrongInputs = await fixture.call("manage_vault_items", {
@@ -971,9 +988,9 @@ describe("configured wallets and recovery", () => {
         },
       });
       expect(toolResultText(wrongInputs)).toBe(
-        "vgs cards accept browser_id but not page_url; pass browser_id alone.",
+        "vgs cards require browser_id on initial authorization and do not accept page_url; pass browser_id alone.",
       );
-      expect(fixture.requests).toHaveLength(5);
+      expect(fixture.requests).toHaveLength(6);
     } finally {
       await fixture.close();
     }

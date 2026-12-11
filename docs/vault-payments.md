@@ -46,17 +46,21 @@ are accepted when actually known; omit rather than invent them.
 This only creates a request, not a merchant payment. Kernel cards cannot be updated.
 After user confirmation, delete only if the API permits it and create a new item under
 a new key for a new purchase; reconcile unresolved outcomes first.
-After explicit user approval and only when the card advertises `authorize`, call
+After explicit user approval and only when the card advertises `authorize`, create
+a browser with this vault attached (if not already created) and call
 `manage_vault_cards` with `action: "authorize"`, `provider: "kernel"`, the same
-vault/key, and no spec. This is equivalent to `manage_vault_items` `invoke` with
-`operation: "authorize"` and no inputs. Mastercard can become ready without a
-hosted approval; Visa returns a `spend_approval` action. Give that URL only to the
-cardholder privately for passkey/OTP verification and approval, never open it on
-their behalf or log it. Observe `get`/`events` until ready; a pending response does
-not mean the card can be used. Safe display metadata includes `state.masks.token_last4`.
+vault/key, `browser_id` (and no `page_url`), and no spec. This is equivalent to
+`manage_vault_items` `invoke` with `operation: "authorize"` and
+`inputs: {"browser_id": "..."}`. `browser_id` is required on initial authorization
+for Kernel and VGS cards; re-checking an already-dispatched `pending_authorization`
+card needs no inputs. Mastercard can become ready without a hosted approval; Visa
+returns a `spend_approval` action. Give that URL only to the cardholder privately
+for passkey/OTP verification and approval, never open it on their behalf or log
+it. Observe `get`/`events` until ready; a pending response does not mean the card
+can be used. Safe display metadata includes `state.masks.token_last4`.
 
-If `fill` is advertised, attach the vault to a new browser and invoke it before
-`expires_at` with `browser_id`, the exact current HTTPS top-level `page_url` on
+If `fill` is advertised, invoke it before `expires_at` in the vault-attached
+browser with `browser_id`, the exact current HTTPS top-level `page_url` on
 `merchant_url`'s origin (including path, query, and fragment), and ordered,
 value-free `fields` bindings. Kernel's fill fields are `number`, `expiration`
 (use `format: "MM/YY"` or `"MM/YYYY"`), `cvc`, `exp_month`, and `exp_year`. Kernel stores **no billing details**:
@@ -731,9 +735,12 @@ A reusable card remaining `ready` does not establish that the last payment succe
 - `hints.observation` contains `{tool, arguments}` entries for non-blocking `get`
   and `events` calls. `hints.invocation` contains only currently advertised
   operations, each with `requires_user_approval: true` except the read-only
-  `1pw_access_request_status`. A requested Link card's `authorize` hint also
-  lists `required_inputs: ["browser_id", "page_url"]`; add them under `inputs`
-  from the final checkout page. Hints preserve the resolved
+  `1pw_access_request_status`. A requested Link or Shop Pay card's `authorize`
+  hint also lists `required_inputs: ["browser_id", "page_url"]` (add them under
+  `inputs` from the final checkout page), and a requested Kernel or VGS
+  purchase's `authorize` hint lists `required_inputs: ["browser_id"]` (add the
+  vault-attached browser session ID under `inputs`; `page_url` is not accepted).
+  Pending re-checks omit `required_inputs`. Hints preserve the resolved
   project selector (when present), vault, and item key. Pass `tool` as the MCP
   call's `name` and `arguments` unchanged. Provider-hosted actions remain separate
   in `item.action` and approval URLs; they are not callable operation hints.
