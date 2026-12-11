@@ -1010,7 +1010,8 @@ describe("kernel-managed payment tools", () => {
         browser_id: "browser-1",
         page_url: "https://shop.example/pay",
       },
-      message: "kernel cards accept browser_id but not page_url",
+      message:
+        "kernel cards require browser_id on initial authorization and do not accept page_url",
     },
     {
       name: "KERNEL payment_request page_url",
@@ -1019,7 +1020,8 @@ describe("kernel-managed payment tools", () => {
         browser_id: "browser-1",
         page_url: "https://shop.example/pay",
       },
-      message: "kernel payment requests accept browser_id but not page_url",
+      message:
+        "kernel payment requests require browser_id on initial authorization and do not accept page_url",
     },
     {
       name: "VGS page_url",
@@ -1028,7 +1030,35 @@ describe("kernel-managed payment tools", () => {
         browser_id: "browser-1",
         page_url: "https://shop.example/pay",
       },
-      message: "vgs cards accept browser_id but not page_url",
+      message:
+        "vgs cards require browser_id on initial authorization and do not accept page_url",
+    },
+    {
+      name: "requested KERNEL card without browser_id",
+      item: { ...card, state: { provider: "kernel", status: "requested" } },
+      inputs: {},
+      message: "kernel cards require browser_id on initial authorization",
+    },
+    {
+      name: "requested KERNEL payment_request without browser_id",
+      item: {
+        ...card,
+        type: "payment_request" as const,
+        state: { provider: "kernel", status: "requested" },
+      },
+      inputs: undefined,
+      message:
+        "kernel payment requests require browser_id on initial authorization",
+    },
+    {
+      name: "requested VGS card without browser_id",
+      item: {
+        ...card,
+        spec: { ...card.spec, provider: "vgs" },
+        state: { provider: "vgs", status: "requested" },
+      },
+      inputs: {},
+      message: "vgs cards require browser_id on initial authorization",
     },
     {
       name: "Link partial checkout context",
@@ -1045,11 +1075,134 @@ describe("kernel-managed payment tools", () => {
         operation: "authorize",
         vault: "checkout",
         key: "order-1",
-        inputs: example.inputs,
+        ...(example.inputs !== undefined && { inputs: example.inputs }),
       });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).toContain(example.message);
       expect(fixture.requests.map(({ method }) => method)).toEqual(["GET"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test.each([
+    {
+      name: "pending KERNEL card",
+      item: card,
+    },
+    {
+      name: "pending KERNEL payment_request",
+      item: { ...card, type: "payment_request" as const },
+    },
+  ])(
+    "generic authorize re-checks $name without browser_id",
+    async (example) => {
+      const fixture = await connectVaultTest([
+        Response.json(example.item),
+        Response.json(example.item),
+      ]);
+      try {
+        const result = await fixture.call("manage_vault_items", {
+          action: "invoke",
+          operation: "authorize",
+          vault: "checkout",
+          key: "order-1",
+        });
+        expect(result.isError).toBeUndefined();
+        expect(fixture.requests[1].body).toEqual({ type: "authorize" });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test.each([
+    {
+      name: "requested KERNEL card",
+      item: { ...card, state: { provider: "kernel", status: "requested" } },
+    },
+    {
+      name: "requested KERNEL payment_request",
+      item: {
+        ...card,
+        type: "payment_request" as const,
+        state: { provider: "kernel", status: "requested" },
+      },
+    },
+    {
+      name: "requested VGS card",
+      item: {
+        ...card,
+        spec: { ...card.spec, provider: "vgs" },
+        state: { provider: "vgs", status: "requested" },
+      },
+    },
+  ])(
+    "generic authorize forwards browser_id for $name",
+    async ({ item }) => {
+      const fixture = await connectVaultTest([
+        Response.json(item),
+        Response.json({ ...item, state: { ...item.state, status: "ready" } }),
+      ]);
+      try {
+        const result = await fixture.call("manage_vault_items", {
+          action: "invoke",
+          operation: "authorize",
+          vault: "checkout",
+          key: "order-1",
+          inputs: { browser_id: "browser-1" },
+        });
+        expect(result.isError).toBeUndefined();
+        expect(fixture.requests[1].body).toEqual({
+          type: "authorize",
+          browser_id: "browser-1",
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test("generic authorize checks recovery_required and advertisement before authorize input rules", async () => {
+    const recovering = {
+      ...card,
+      state: { provider: "kernel", status: "recovery_required" },
+      available_operations: [],
+    };
+    const unadvertised = {
+      ...card,
+      state: { provider: "kernel", status: "requested" },
+      available_operations: [],
+    };
+    const fixture = await connectVaultTest([
+      Response.json(recovering),
+      Response.json(unadvertised),
+    ]);
+    try {
+      const recoveryResult = await fixture.call("manage_vault_items", {
+        action: "invoke",
+        operation: "authorize",
+        vault: "checkout",
+        key: "order-1",
+        inputs: {
+          browser_id: "browser-1",
+          page_url: "https://shop.example/checkout",
+        },
+      });
+      expect(recoveryResult.isError).toBe(true);
+      expect(JSON.stringify(recoveryResult)).toContain("recovery_required");
+
+      const unadvertisedResult = await fixture.call("manage_vault_items", {
+        action: "invoke",
+        operation: "authorize",
+        vault: "checkout",
+        key: "order-1",
+      });
+      expect(unadvertisedResult.isError).toBe(true);
+      expect(JSON.stringify(unadvertisedResult)).toContain(
+        "operation is not advertised",
+      );
+      expect(fixture.requests).toHaveLength(2);
     } finally {
       await fixture.close();
     }
