@@ -737,10 +737,13 @@ A reusable card remaining `ready` does not establish that the last payment succe
   operations, each with `requires_user_approval: true` except the read-only
   `1pw_access_request_status`. A requested Link or Shop Pay card's `authorize`
   hint also lists `required_inputs: ["browser_id", "page_url"]` (add them under
-  `inputs` from the final checkout page), and a requested Kernel or VGS
-  purchase's `authorize` hint lists `required_inputs: ["browser_id"]` (add the
-  vault-attached browser session ID under `inputs`; `page_url` is not accepted).
-  Pending re-checks omit `required_inputs`. Hints preserve the resolved
+  `inputs` from the final checkout page), a requested Kernel purchase's
+  `authorize` hint lists `required_inputs: ["browser_id"]` (already-dispatched
+  pending re-checks omit `required_inputs`; follow
+  `available_operations[].description`), and a VGS card's `authorize` hint
+  always lists `required_inputs: ["browser_id"]` (add the vault-attached browser
+  session ID under `inputs`; `page_url` is not accepted). Hints preserve the
+  resolved
   project selector (when present), vault, and item key. Pass `tool` as the MCP
   call's `name` and `arguments` unchanged. Provider-hosted actions remain separate
   in `item.action` and approval URLs; they are not callable operation hints.

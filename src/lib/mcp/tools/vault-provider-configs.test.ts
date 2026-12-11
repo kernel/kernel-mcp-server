@@ -921,7 +921,6 @@ describe("configured wallets and recovery", () => {
       Response.json(requested),
       Response.json(ready),
       Response.json(pending),
-      Response.json(ready),
       Response.json(requested),
     ]);
     try {
@@ -966,16 +965,16 @@ describe("configured wallets and recovery", () => {
       expect(guidance).not.toContain("without browser_id");
       expect(guidance).toContain("reload/re-enter it if already open");
 
-      const pendingRecheck = await fixture.call("manage_vault_cards", {
+      const pendingMissingBrowser = await fixture.call("manage_vault_cards", {
         action: "authorize",
         vault: "checkout",
         key: requested.key,
       });
-      expect(pendingRecheck.isError).not.toBe(true);
-      expect(fixture.requests[4]).toMatchObject({
-        method: "POST",
-        body: { type: "authorize" },
-      });
+      expect(pendingMissingBrowser.isError).toBe(true);
+      expect(toolResultText(pendingMissingBrowser)).toBe(
+        "vgs cards require browser_id on initial authorization; pass browser_id for a browser with this vault attached.",
+      );
+      expect(fixture.requests).toHaveLength(4);
 
       const wrongInputs = await fixture.call("manage_vault_items", {
         action: "invoke",
@@ -990,7 +989,7 @@ describe("configured wallets and recovery", () => {
       expect(toolResultText(wrongInputs)).toBe(
         "vgs cards require browser_id on initial authorization and do not accept page_url; pass browser_id alone.",
       );
-      expect(fixture.requests).toHaveLength(6);
+      expect(fixture.requests).toHaveLength(5);
     } finally {
       await fixture.close();
     }

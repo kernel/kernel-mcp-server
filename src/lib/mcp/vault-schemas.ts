@@ -250,7 +250,7 @@ export function fillInputsIssueMessage(error: z.ZodError) {
 }
 
 export function authorizeInputsIssueMessage(error: z.ZodError) {
-  return `${operationInputsIssueMessage("authorize", authorizeInputsShape, error)}: page_url requires browser_id. link and shop pay require both together or neither; KERNEL cards/payment requests and vgs cards require browser_id on initial authorization without page_url; omit both when re-checking pending authorization or for flows without browser context.`;
+  return `${operationInputsIssueMessage("authorize", authorizeInputsShape, error)}: page_url requires browser_id. link and shop pay require both together or neither; KERNEL cards/payment requests require browser_id on initial authorization without page_url (omit both when re-checking an already-dispatched pending authorization, following available_operations[].description), and vgs cards always require browser_id without page_url.`;
 }
 
 export function onePasswordFillInputsIssueMessage(error: z.ZodError) {

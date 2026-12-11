@@ -142,7 +142,16 @@ describe("provider-specific vault payment guidance", () => {
         ),
       );
       expect(pending.hints.invocation[0].arguments.operation).toBe("authorize");
-      expect(pending.hints.invocation[0]).not.toHaveProperty("required_inputs");
+      if (provider === "vgs") {
+        expect(pending.hints.invocation[0]).toMatchObject({
+          required_inputs: ["browser_id"],
+        });
+        expect(guidance).toContain("(omitting provider)");
+      } else {
+        expect(pending.hints.invocation[0]).not.toHaveProperty(
+          "required_inputs",
+        );
+      }
     },
   );
 

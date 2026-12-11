@@ -49,7 +49,7 @@ export function registerVaultCardTools(
           .string()
           .min(1)
           .describe(
-            "(authorize) session id of the browser that will pay; it must have this vault attached. link and shop_pay take browser_id and page_url together, or neither. KERNEL and vgs require browser_id on initial authorization (without page_url, no card-form selectors needed); omit when re-checking a pending authorization.",
+            "(authorize) session id of the browser that will pay; it must have this vault attached. link and shop_pay take browser_id and page_url together, or neither. KERNEL requires browser_id on initial authorization (without page_url, no card-form selectors needed; omit when re-checking an already-dispatched pending authorization, following available_operations[].description), and vgs always requires browser_id without page_url.",
           )
           .optional(),
         page_url: z
@@ -169,6 +169,12 @@ export function registerVaultCardTools(
               "authorize is only for link, kernel, shop_pay, and existing api-created vgs cards; the item is not a card from the given provider.",
             );
           if (
+            !current.available_operations.some((op) => op.type === "authorize")
+          )
+            return errorResponse(
+              `${provider} card does not advertise authorize; inspect item state and events.`,
+            );
+          if (
             (provider === "link" || provider === "shop_pay") &&
             (checkout.data.browser_id === undefined) !==
               (checkout.data.page_url === undefined)
@@ -184,14 +190,9 @@ export function registerVaultCardTools(
               `${provider} cards require browser_id on initial authorization and do not accept page_url; pass browser_id alone.`,
             );
           if (
-            !current.available_operations.some((op) => op.type === "authorize")
-          )
-            return errorResponse(
-              `${provider} card does not advertise authorize; inspect item state and events.`,
-            );
-          if (
-            (provider === "kernel" || provider === "vgs") &&
-            current.state.status === "requested" &&
+            (provider === "vgs" ||
+              (provider === "kernel" &&
+                current.state.status === "requested")) &&
             checkout.data.browser_id === undefined
           )
             return errorResponse(

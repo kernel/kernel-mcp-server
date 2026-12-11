@@ -1094,14 +1094,6 @@ describe("kernel-managed payment tools", () => {
       name: "pending KERNEL payment_request",
       item: { ...card, type: "payment_request" as const },
     },
-    {
-      name: "pending VGS card",
-      item: {
-        ...card,
-        spec: { ...card.spec, provider: "vgs" },
-        state: { provider: "vgs", status: "pending_authorization" },
-      },
-    },
   ])(
     "generic authorize re-checks $name without browser_id",
     async (example) => {
@@ -1123,6 +1115,98 @@ describe("kernel-managed payment tools", () => {
       }
     },
   );
+
+  test.each([
+    {
+      name: "requested KERNEL card",
+      item: { ...card, state: { provider: "kernel", status: "requested" } },
+    },
+    {
+      name: "requested KERNEL payment_request",
+      item: {
+        ...card,
+        type: "payment_request" as const,
+        state: { provider: "kernel", status: "requested" },
+      },
+    },
+    {
+      name: "requested VGS card",
+      item: {
+        ...card,
+        spec: { ...card.spec, provider: "vgs" },
+        state: { provider: "vgs", status: "requested" },
+      },
+    },
+  ])(
+    "generic authorize forwards browser_id for $name",
+    async ({ item }) => {
+      const fixture = await connectVaultTest([
+        Response.json(item),
+        Response.json({ ...item, state: { ...item.state, status: "ready" } }),
+      ]);
+      try {
+        const result = await fixture.call("manage_vault_items", {
+          action: "invoke",
+          operation: "authorize",
+          vault: "checkout",
+          key: "order-1",
+          inputs: { browser_id: "browser-1" },
+        });
+        expect(result.isError).toBeUndefined();
+        expect(fixture.requests[1].body).toEqual({
+          type: "authorize",
+          browser_id: "browser-1",
+        });
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
+  test("generic authorize checks recovery_required and advertisement before authorize input rules", async () => {
+    const recovering = {
+      ...card,
+      state: { provider: "kernel", status: "recovery_required" },
+      available_operations: [],
+    };
+    const unadvertised = {
+      ...card,
+      state: { provider: "kernel", status: "requested" },
+      available_operations: [],
+    };
+    const fixture = await connectVaultTest([
+      Response.json(recovering),
+      Response.json(unadvertised),
+    ]);
+    try {
+      const recoveryResult = await fixture.call("manage_vault_items", {
+        action: "invoke",
+        operation: "authorize",
+        vault: "checkout",
+        key: "order-1",
+        inputs: {
+          browser_id: "browser-1",
+          page_url: "https://shop.example/checkout",
+        },
+      });
+      expect(recoveryResult.isError).toBe(true);
+      expect(JSON.stringify(recoveryResult)).toContain("recovery_required");
+
+      const unadvertisedResult = await fixture.call("manage_vault_items", {
+        action: "invoke",
+        operation: "authorize",
+        vault: "checkout",
+        key: "order-1",
+      });
+      expect(unadvertisedResult.isError).toBe(true);
+      expect(JSON.stringify(unadvertisedResult)).toContain(
+        "operation is not advertised",
+      );
+      expect(fixture.requests).toHaveLength(2);
+    } finally {
+      await fixture.close();
+    }
+  });
 
   test("generic authorize keeps validation rejection distinct from uncertainty", async () => {
     const fixture = await connectVaultTest([
