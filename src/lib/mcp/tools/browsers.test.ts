@@ -2,6 +2,7 @@
 
 import { describe, expect, test } from "bun:test";
 import { APIError } from "@onkernel/sdk";
+import type { BrowserPageCrashedEvent } from "@onkernel/sdk/resources/browsers/telemetry";
 import {
   connectTestMcp,
   toolResultJSON,
@@ -218,6 +219,89 @@ describe("manage_browsers telemetry", () => {
       expect(result.raw_replay_best_effort.event_types).toEqual([
         "captcha_solve_result",
       ]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("preserves renderer crash details, including zero and omitted codes", async () => {
+    const pageCrash = {
+      type: "page_crashed",
+      category: "page",
+      ts: 1_700_000_000_000_000,
+      source: {
+        kind: "cdp",
+        metadata: {
+          target_id: "page1",
+          target_type: "page",
+          cdp_session_id: "s1",
+        },
+      },
+      data: {
+        target_id: "page1",
+        target_type: "page",
+        url: "https://example.test",
+        status: "crashed",
+        error_code: 0,
+      },
+    } satisfies BrowserPageCrashedEvent;
+    const workerCrash = {
+      ...pageCrash,
+      source: {
+        kind: "cdp",
+        metadata: { target_id: "worker1", target_type: "worker" },
+      },
+      data: {
+        target_id: "worker1",
+        target_type: "worker",
+        url: "https://example.test/worker",
+      },
+    } satisfies BrowserPageCrashedEvent;
+    const items = [
+      { seq: 41, event: pageCrash },
+      { seq: 42, event: workerCrash },
+    ];
+    const queries: unknown[] = [];
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      telemetryClient(queries, items),
+    );
+    const args = {
+      action: "get_telemetry",
+      session_id: "brr_test",
+      categories: ["page"],
+      event_types: ["page_crashed"],
+      limit: 2,
+    };
+    try {
+      const compact = toolResultJSON(
+        await client.callTool({ name: "manage_browsers", arguments: args }),
+      );
+      expect(
+        compact.items.map(({ data, source }: BrowserPageCrashedEvent) => ({
+          data,
+          source,
+        })),
+      ).toEqual([
+        { data: pageCrash.data, source: pageCrash.source },
+        { data: workerCrash.data, source: workerCrash.source },
+      ]);
+      expect(compact.note).toContain("0 means no specific code");
+      const raw = toolResultJSON(
+        await client.callTool({
+          name: "manage_browsers",
+          arguments: { ...args, compact: false },
+        }),
+      );
+      expect(raw.items).toEqual(items);
+      expect(queries).toEqual(
+        Array(2).fill({
+          category: ["page"],
+          type: ["page_crashed"],
+          limit: 2,
+          since: "1970-01-01T00:00:00Z",
+        }),
+      );
     } finally {
       await close();
     }
@@ -1212,7 +1296,13 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
             calls.push(args);
             return {
               session_id: String(args[0]),
-              usage: { uptime_ms: 0 },
+              usage: {
+                uptime_ms: 0,
+                ...(args[0] === "brr_active" && {
+                  current_memory_bytes: 0,
+                  peak_memory_bytes: 2048,
+                }),
+              },
               challenge_handling: { enabled: false },
               captcha_solver: { enabled: false },
               proxy: { mode: "auto" },
@@ -1223,15 +1313,16 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
     );
 
     try {
-      await client.callTool({
+      const standby = await client.callTool({
         name: "manage_browsers",
         arguments: {
           action: "get",
-          session_id: "brr_deleted",
+          session_id: "brr_standby",
           include_deleted: false,
           include_cost: false,
         },
       });
+      expect(toolResultJSON(standby).usage).toEqual({ uptime_ms: 0 });
       const active = await client.callTool({
         name: "manage_browsers",
         arguments: {
@@ -1240,8 +1331,15 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
         },
       });
       const detail = toolResultJSON(active);
+      expect(detail.note).toContain(
+        "peak_memory_bytes is per lease for pooled browsers",
+      );
       expect(detail).toMatchObject({
-        usage: { uptime_ms: 0 },
+        usage: {
+          uptime_ms: 0,
+          current_memory_bytes: 0,
+          peak_memory_bytes: 2048,
+        },
         challenge_handling: { enabled: false },
         captcha_solver: { enabled: false },
         proxy: { mode: "auto" },
@@ -1257,7 +1355,7 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
         },
       });
       expect(calls).toEqual([
-        ["brr_deleted", { include_cost: false, include_deleted: false }],
+        ["brr_standby", { include_cost: false, include_deleted: false }],
         ["brr_active"],
         ["brr_costed", { include_cost: true }],
       ]);
@@ -1659,6 +1757,89 @@ describe("manage_browsers host platform", () => {
       });
       expect(update.isError).toBe(true);
       expect(updates).toBe(0);
+    } finally {
+      await close();
+    }
+  });
+
+  test("advertises macos display modes, validates macos creates, and forwards resizes", async () => {
+    const writes: unknown[] = [];
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: {
+          create: async (body: unknown) => {
+            writes.push(body);
+            return { session_id: "brr_test" };
+          },
+          update: async (id: string, body: unknown) => {
+            writes.push([id, body]);
+            return { session_id: id };
+          },
+        },
+      },
+    );
+    const call = (args: Record<string, unknown>) =>
+      client.callTool({ name: "manage_browsers", arguments: args });
+    const args = {
+      action: "create",
+      platform: { os: "macos" },
+      viewport_width: 800,
+      viewport_height: 520,
+    };
+    try {
+      const tool = (await client.listTools()).tools.find(
+        ({ name }) => name === "manage_browsers",
+      );
+      expect(tool?.inputSchema.properties?.viewport_width).toMatchObject({
+        description: expect.stringContaining("800x520, 800x600"),
+      });
+      expect(
+        tool?.inputSchema.properties?.viewport_refresh_rate,
+      ).toMatchObject({
+        description: expect.stringContaining("macos accepts only 60"),
+      });
+      for (const invalid of [
+        { ...args, viewport_height: 768 },
+        { ...args, viewport_refresh_rate: 30 },
+      ]) {
+        expect((await call(invalid)).isError).toBe(true);
+      }
+      expect(writes).toEqual([]);
+      for (const valid of [
+        args,
+        { ...args, viewport_refresh_rate: 60 },
+        {
+          ...args,
+          platform: { os: "linux" },
+          viewport_height: 768,
+          viewport_refresh_rate: 30,
+        },
+        {
+          action: "update",
+          session_id: "brr_test",
+          viewport_width: 3024,
+          viewport_height: 1964,
+          viewport_force: false,
+        },
+      ]) {
+        expect((await call(valid)).isError).toBeUndefined();
+      }
+      expect(writes).toEqual([
+        { platform: { os: "macos" }, viewport: { width: 800, height: 520 } },
+        {
+          platform: { os: "macos" },
+          viewport: { width: 800, height: 520, refresh_rate: 60 },
+        },
+        {
+          platform: { os: "linux" },
+          viewport: { width: 800, height: 768, refresh_rate: 30 },
+        },
+        [
+          "brr_test",
+          { viewport: { width: 3024, height: 1964, force: false } },
+        ],
+      ]);
     } finally {
       await close();
     }
@@ -2616,6 +2797,50 @@ describe("manage_browsers id or name", () => {
       await close();
     }
   });
+
+  test.each([
+    ["12", "wait 12 seconds"],
+    ["0", "wait 0 seconds"],
+    [null, "wait"],
+  ])(
+    "handles a rate-limited list with Retry-After %s",
+    async (header, wait) => {
+      const calls: unknown[] = [];
+      const { client, close } = await connectTestMcp(
+        registerBrowserCapabilities,
+        {
+          browsers: {
+            list: async (params: unknown) => {
+              calls.push(params);
+              const headers = new Headers();
+              if (header !== null) headers.set("Retry-After", header);
+              throw new APIError(
+                429,
+                { code: "rate_limited" },
+                "rate limited",
+                headers,
+              );
+            },
+          },
+        },
+      );
+      try {
+        const filters = { status: "active", query: "checkout", offset: 0 };
+        const result = await client.callTool({
+          name: "manage_browsers",
+          arguments: { action: "list", ...filters },
+        });
+        expect(result.isError).toBe(true);
+        expect(toolResultText(result)).toContain("rate_limited");
+        expect(toolResultText(result)).toContain(
+          `${wait} before retrying manage_browsers action "list" with the same arguments.`,
+        );
+        expect(calls).toEqual([filters]);
+      } finally {
+        await close();
+      }
+    },
+  );
 
   test("forwards a session name unchanged to get and delete", async () => {
     const seen: string[] = [];

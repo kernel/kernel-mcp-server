@@ -1,6 +1,8 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test";
+import type { OrgUsage } from "@onkernel/sdk/resources/organization/usage";
+import type { ProjectUsage } from "@onkernel/sdk/resources/projects/usage";
 import { organizationWideAuthInfo } from "@/lib/mcp/auth-context.test-fixtures";
 import {
   connectTestMcp,
@@ -8,6 +10,168 @@ import {
   toolResultText,
 } from "@/lib/mcp/mcp-test-fixtures";
 import { registerProjectCapabilities } from "@/lib/mcp/tools/projects";
+
+describe("manage_projects billing usage", () => {
+  const usage: Pick<OrgUsage, "period" | "as_of" | "gross_spend_usd" | "meters"> = {
+    period: { start: "2026-12-01T00:00:00Z", end: "2027-01-01T00:00:00Z" },
+    as_of: "2026-12-09T12:00:00Z",
+    gross_spend_usd: "0.00",
+    meters: [
+      {
+        meter: "browser_uptime",
+        unit: "gb_seconds",
+        quantity: 0,
+        spend_usd: "0.00",
+      },
+    ],
+  };
+  const projectUsage = {
+    ...usage,
+    project_id: "proj_test",
+    spending_cap: null,
+    org_spending_cap_reached: false,
+  } satisfies ProjectUsage;
+  const orgUsage = {
+    ...usage,
+    net_spend_usd: "0.00",
+    credits: {
+      allowance_usd: "15.00",
+      used_usd: "0.00",
+      remaining_usd: "15.00",
+    },
+    spending_cap: {
+      limit_usd: "25.00",
+      used_usd: "0.00",
+      percent_used: 0,
+      reached: false,
+      reached_at: null,
+    },
+  } satisfies OrgUsage;
+
+  test("advertises both actions and uses distinct SDK reads on an organization-wide connection", async () => {
+    const calls: unknown[] = [];
+    const { client, tokens, close } = await connectTestMcp(
+      registerProjectCapabilities,
+      {
+        projects: {
+          usage: {
+            retrieve: async (
+              idOrName: string,
+              options: { signal: AbortSignal },
+            ) => {
+              expect(options.signal).toBeInstanceOf(AbortSignal);
+              calls.push(["project", idOrName]);
+              return projectUsage;
+            },
+          },
+        },
+        organization: {
+          usage: {
+            retrieve: async (options: { signal: AbortSignal }) => {
+              expect(options.signal).toBeInstanceOf(AbortSignal);
+              calls.push(["organization"]);
+              return orgUsage;
+            },
+          },
+        },
+      },
+      organizationWideAuthInfo(),
+    );
+    const call = (action: string, args = {}) =>
+      client.callTool({
+        name: "manage_projects",
+        arguments: { action, ...args },
+      });
+    try {
+      const tool = (await client.listTools()).tools.find(
+        ({ name }) => name === "manage_projects",
+      );
+      expect(tool?.inputSchema.properties?.action).toMatchObject({
+        enum: expect.arrayContaining(["get_usage", "get_org_usage"]),
+      });
+      expect(tool?.inputSchema.properties?.project).toMatchObject({
+        description: expect.stringContaining(
+          "(get_usage) required on an organization-wide connection",
+        ),
+      });
+      for (const selector of [
+        { project: "billing" },
+        { project_id: "proj_test" },
+      ]) {
+        expect(toolResultJSON(await call("get_usage", selector))).toEqual({
+          ...projectUsage,
+          note: expect.stringContaining(
+            "the project cap is measured against gross spend",
+          ),
+        });
+      }
+      expect(toolResultJSON(await call("get_org_usage"))).toEqual({
+        ...orgUsage,
+        note: expect.stringContaining(
+          "credits.used_usd can include earlier months",
+        ),
+      });
+      expect(tokens).toEqual(["test-token", "test-token", "test-token"]);
+      expect((await call("get_usage")).isError).toBe(true);
+      expect(
+        (await call("get_usage", { project: "billing", offset: 0 })).isError,
+      ).toBe(true);
+      expect(
+        (await call("get_org_usage", { project: "billing" })).isError,
+      ).toBe(true);
+      expect(calls).toEqual([
+        ["project", "billing"],
+        ["project", "proj_test"],
+        ["organization"],
+      ]);
+    } finally {
+      await close();
+    }
+  });
+
+  test("keeps a fixed-project connection on its own project and blocks organization usage", async () => {
+    const calls: string[] = [];
+    const { client, close } = await connectTestMcp(
+      registerProjectCapabilities,
+      {
+        projects: {
+          usage: {
+            retrieve: async (idOrName: string) => {
+              calls.push(idOrName);
+              return projectUsage;
+            },
+          },
+        },
+      },
+    );
+    const call = (action: string, args = {}) =>
+      client.callTool({
+        name: "manage_projects",
+        arguments: { action, ...args },
+      });
+    try {
+      expect(toolResultJSON(await call("get_usage")).project_id).toBe(
+        "proj_test",
+      );
+      expect(
+        (await call("get_usage", { project: "proj_test" })).isError,
+      ).toBeUndefined();
+      const mismatch = await call("get_usage", { project_id: "proj_other" });
+      expect(mismatch.isError).toBe(true);
+      expect(toolResultText(mismatch)).toContain(
+        "project must match this connection's fixed project",
+      );
+      const org = await call("get_org_usage");
+      expect(org.isError).toBe(true);
+      expect(toolResultText(org)).toContain(
+        "requires an organization-wide connection",
+      );
+      expect(calls).toEqual(["proj_test", "proj_test"]);
+    } finally {
+      await close();
+    }
+  });
+});
 
 describe("manage_projects", () => {
   test("reads organization limits and entitlements and forwards zero to remove the default cap", async () => {

@@ -597,7 +597,7 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           .int()
           .min(1)
           .describe(
-            "(create, update) window width in pixels. any positive integer is accepted, but headful browsers require at least 64. must pair with viewport_height.",
+            "(create, update) linux window width in pixels. minimum 1, or 64 for headful browsers. pair with viewport_height.",
           )
           .optional(),
         viewport_height: z
@@ -605,7 +605,7 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           .int()
           .min(1)
           .describe(
-            "(create, update) window height in pixels. any positive integer is accepted, but headful browsers require at least 64. must pair with viewport_width.",
+            "(create, update) linux window height in pixels. minimum 1, or 64 for headful browsers. pair with viewport_width.",
           )
           .optional(),
         viewport_refresh_rate: z
@@ -613,7 +613,7 @@ export function registerBrowserPoolCapabilities(server: McpServer) {
           .int()
           .min(1)
           .describe(
-            "(create, update) display refresh rate in hz. when omitted, gpu browsers default to 60 and other browsers derive it from the dimensions.",
+            "(create, update) linux display refresh rate in hz. if omitted for a custom size, the api derives it from the dimensions.",
           )
           .optional(),
         telemetry: browserTelemetrySchema

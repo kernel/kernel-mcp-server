@@ -1,6 +1,9 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { createKernelClient } from "@/lib/mcp/kernel-client";
+import {
+  defaultMcpDependencies,
+  type McpDependencies,
+} from "@/lib/mcp/dependencies";
 import {
   errorResponse,
   itemsJsonResponse,
@@ -13,7 +16,10 @@ import {
   projectSelectionInputSchema,
 } from "@/lib/mcp/project-selection";
 
-export function registerReplayTools(server: McpServer) {
+export function registerReplayTools(
+  server: McpServer,
+  dependencies: McpDependencies = defaultMcpDependencies,
+) {
   // manage_replays -- Start, stop, and list video replay recordings for a session
   server.registerTool(
     "manage_replays",
@@ -31,8 +37,9 @@ export function registerReplayTools(server: McpServer) {
           .number()
           .int()
           .min(1)
+          .max(60)
           .describe(
-            "(start) recording framerate in fps. values above 20 require gpu to be enabled on the session.",
+            "(start) recording framerate, 1-60 fps. only macos and gpu browsers accept values above 20. on macos the recording uses the actual live-view framerate regardless of this setting.",
           )
           .optional(),
         max_duration_in_seconds: z
@@ -58,7 +65,7 @@ export function registerReplayTools(server: McpServer) {
     },
     async (params, ctx) => {
       if (!ctx.http?.authInfo) throw new Error("authentication required");
-      const client = createKernelClient(
+      const client = dependencies.createKernelClient(
         ctx.http.authInfo.token,
         projectForOperation(ctx.http.authInfo, params),
       );

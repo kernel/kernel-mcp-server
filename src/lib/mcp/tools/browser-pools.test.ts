@@ -156,6 +156,54 @@ describe("browser-pool contract parity", () => {
     );
   });
 
+  test("keeps Linux viewport sizing for pools", async () => {
+    const writes: unknown[] = [];
+    kernelClientMock.factory = () => ({
+      browserPools: {
+        create: async (body: unknown) => {
+          writes.push(body);
+          return pool();
+        },
+        update: async (id: string, body: unknown) => {
+          writes.push([id, body]);
+          return pool();
+        },
+      },
+    });
+    const { handler, schema } = captureBrowserPoolTool();
+    expect(z.toJSONSchema(schema.viewport_width)).toMatchObject({
+      description: expect.stringContaining("linux window width"),
+    });
+    expect(z.toJSONSchema(schema.viewport_refresh_rate)).toMatchObject({
+      description: expect.stringContaining(
+        "the api derives it from the dimensions",
+      ),
+    });
+    const dimensions = { viewport_width: 1280, viewport_height: 800 };
+    const created = await handler(
+      { action: "create", size: 1, ...dimensions },
+      auth,
+    );
+    const updated = await handler(
+      {
+        action: "update",
+        id_or_name: "pool_1",
+        ...dimensions,
+        viewport_refresh_rate: 25,
+      },
+      auth,
+    );
+    expect(created.isError).toBeUndefined();
+    expect(updated.isError).toBeUndefined();
+    expect(writes).toEqual([
+      { size: 1, viewport: { width: 1280, height: 800 } },
+      [
+        "pool_1",
+        { viewport: { width: 1280, height: 800, refresh_rate: 25 } },
+      ],
+    ]);
+  });
+
   test("forwards proxy selectors and modes on create and update, preserving legacy clearing", async () => {
     const calls: unknown[] = [];
     const proxy = { mode: "direct" };
