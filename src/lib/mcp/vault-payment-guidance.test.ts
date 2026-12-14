@@ -92,6 +92,69 @@ describe("provider-specific vault payment guidance", () => {
     expect(result.hints.invocation[0]).not.toHaveProperty("required_inputs");
   });
 
+  test.each([
+    {
+      name: "KERNEL card",
+      type: "card",
+      provider: "kernel",
+    },
+    {
+      name: "KERNEL payment_request",
+      type: "payment_request",
+      provider: "kernel",
+    },
+    {
+      name: "VGS card",
+      type: "card",
+      provider: "vgs",
+    },
+  ])(
+    "requested $name authorize hint requires browser_id, while pending re-check needs no inputs",
+    ({ type, provider }) => {
+      const requested = toolResultJSON(
+        vaultItemResponse(
+          {
+            ...item,
+            type,
+            spec: { ...item.spec, provider },
+            state: { provider, status: "requested" },
+          },
+          target,
+        ),
+      );
+      expect(requested.hints.invocation[0]).toMatchObject({
+        arguments: { operation: "authorize" },
+        required_inputs: ["browser_id"],
+      });
+      const guidance = requested.guidance.join(" ");
+      expect(guidance).toContain("passing browser_id (and no page_url)");
+      expect(guidance).not.toContain("without browser_id");
+
+      const pending = toolResultJSON(
+        vaultItemResponse(
+          {
+            ...item,
+            type,
+            spec: { ...item.spec, provider },
+            state: { provider, status: "pending_authorization" },
+          },
+          target,
+        ),
+      );
+      expect(pending.hints.invocation[0].arguments.operation).toBe("authorize");
+      if (provider === "vgs") {
+        expect(pending.hints.invocation[0]).toMatchObject({
+          required_inputs: ["browser_id"],
+        });
+        expect(guidance).toContain("(omitting provider)");
+      } else {
+        expect(pending.hints.invocation[0]).not.toHaveProperty(
+          "required_inputs",
+        );
+      }
+    },
+  );
+
   test("Link guidance gives every failure a recovery step", () => {
     const guidance = toolResultJSON(
       vaultItemResponse(item, target),

@@ -876,6 +876,51 @@ describe("Link checkout through manage_vault_cards", () => {
     }
   });
 
+  test("rejects missing browser_id on initial KERNEL card authorize", async () => {
+    const fixture = await connectVaultTest([
+      Response.json({
+        ...item,
+        spec: { provider: "kernel", wallet: "wallet-1" },
+        state: { provider: "kernel", status: "requested" },
+      }),
+    ]);
+    try {
+      const result = await fixture.call("manage_vault_cards", {
+        ...target,
+        action: "authorize",
+      });
+      expect(result.isError).toBe(true);
+      expect(JSON.stringify(result)).toContain(
+        "kernel cards require browser_id on initial authorization",
+      );
+      expect(fixture.requests.map(({ method }) => method)).toEqual(["GET"]);
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("re-checks a pending KERNEL card without browser_id", async () => {
+    const pendingKernel = {
+      ...item,
+      spec: { provider: "kernel", wallet: "wallet-1" },
+      state: { provider: "kernel", status: "pending_authorization" },
+    };
+    const fixture = await connectVaultTest([
+      Response.json(pendingKernel),
+      Response.json(pendingKernel),
+    ]);
+    try {
+      const result = await fixture.call("manage_vault_cards", {
+        ...target,
+        action: "authorize",
+      });
+      expect(result.isError).toBeUndefined();
+      expect(fixture.requests[1].body).toEqual({ type: "authorize" });
+    } finally {
+      await fixture.close();
+    }
+  });
+
   test("rejects page_url for a KERNEL card", async () => {
     const fixture = await connectVaultTest([
       Response.json({
@@ -892,7 +937,7 @@ describe("Link checkout through manage_vault_cards", () => {
       });
       expect(result.isError).toBe(true);
       expect(JSON.stringify(result)).toContain(
-        "kernel cards accept browser_id but not page_url",
+        "kernel cards require browser_id on initial authorization and do not accept page_url",
       );
       expect(fixture.requests.map(({ method }) => method)).toEqual(["GET"]);
     } finally {
