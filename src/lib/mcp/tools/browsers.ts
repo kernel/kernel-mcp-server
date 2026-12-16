@@ -65,6 +65,23 @@ type TelemetryEventsQuery = NonNullable<
   Parameters<KernelClient["browsers"]["telemetry"]["events"]>[1]
 >;
 
+const macOSViewportSizes = [
+  "800x520",
+  "800x600",
+  "1024x666",
+  "1024x768",
+  "1280x832",
+  "1280x960",
+  "1344x872",
+  "1344x1008",
+  "1512x982",
+  "1600x1040",
+  "1600x1200",
+  "1920x1246",
+  "2048x1330",
+  "3024x1964",
+];
+
 // Deprecated API aliases. Still accepted from clients holding the previous
 // schema, but not advertised; create upgrades them and returns a warning.
 const VIDEO_MEMORY_FROM_LEGACY = { "2GiB": "3GiB", "4GiB": "6GiB" } as const;
@@ -364,7 +381,7 @@ async function readBrowserTelemetry(
       ? 'reading oldest-first from session start. if the end of the session matters most, use order "desc" instead of paging.'
       : undefined;
 
-  const note =
+  const pageNote =
     items.length === 0
       ? await summarizeEmptyTelemetryResult(client, {
           sessionId: params.session_id,
@@ -373,6 +390,10 @@ async function readBrowserTelemetry(
           soleSince: unfilteredExceptSince ? params.since : undefined,
         })
       : ascPagingNote;
+  const crashNote = pageItems.some(({ event }) => event.type === "page_crashed")
+    ? "page_crashed is captured only with the page category enabled. source.metadata carries target_id and target_type, plus cdp_session_id when attached. data.status and data.error_code are present when chrome reports them; on linux the code is typically a signal number and 0 means no specific code."
+    : undefined;
+  const note = [pageNote, crashNote].filter(Boolean).join(" ");
 
   const rawReplayBestEffort =
     params.compact === false ||
@@ -429,6 +450,8 @@ function browserDetailWithNotes(
   const note = [
     (browser.usage !== undefined || browser.usage_status !== undefined) &&
       'usage is available on live session details when measured, and on deleted sessions once usage_status is "ready".',
+    browser.usage !== undefined &&
+      "current_memory_bytes is for running guests only; peak_memory_bytes is per lease for pooled browsers and omitted when unavailable.",
     browser.cost !== undefined && browserCostNote,
   ]
     .filter(Boolean)
@@ -858,7 +881,7 @@ export function registerBrowserCapabilities(
             .int()
             .min(1)
             .describe(
-              "(create, update) window width in pixels. any positive integer is accepted, but headful browsers require at least 64. must pair with viewport_height.",
+              `(create, update) window width in pixels; pair with viewport_height. linux: positive, at least 64 when headful; on create omit both for 1920x1080 at 25 hz (60 hz for gpu). macos width x height must be one of ${macOSViewportSizes.join(", ")}.`,
             )
             .optional(),
           viewport_height: z
@@ -866,7 +889,7 @@ export function registerBrowserCapabilities(
             .int()
             .min(1)
             .describe(
-              "(create, update) window height in pixels. any positive integer is accepted, but headful browsers require at least 64. must pair with viewport_width.",
+              "(create, update) window height in pixels; pair with viewport_width. linux: positive, at least 64 when headful. macos: see the supported pairs in viewport_width.",
             )
             .optional(),
           viewport_refresh_rate: z
@@ -874,7 +897,7 @@ export function registerBrowserCapabilities(
             .int()
             .min(1)
             .describe(
-              "(create, update) display refresh rate in hz. when omitted, gpu browsers default to 60 and other browsers derive it from the dimensions.",
+              "(create, update) display refresh rate in hz. macos accepts only 60. when omitted, macos and gpu browsers use 60; other browsers derive it from the dimensions.",
             )
             .optional(),
           viewport_force: z
@@ -1268,6 +1291,23 @@ export function registerBrowserCapabilities(
             if (params.tags !== undefined) createParams.tags = params.tags;
             const browserConfig = buildBrowserCreateConfig(params);
             if (!browserConfig.ok) return errorResponse(browserConfig.error);
+            const { viewport } = browserConfig.value;
+            if (params.platform?.os === "macos" && viewport) {
+              const size = `${viewport.width}x${viewport.height}`;
+              if (!macOSViewportSizes.includes(size)) {
+                return errorResponse(
+                  `error: unsupported macos viewport ${size}. choose a size from viewport_width.`,
+                );
+              }
+              if (
+                viewport.refresh_rate !== undefined &&
+                viewport.refresh_rate !== 60
+              ) {
+                return errorResponse(
+                  "error: on macos, set viewport_refresh_rate to 60 or omit it.",
+                );
+              }
+            }
             Object.assign(createParams, browserConfig.value);
             const telemetry = buildTelemetry(params);
             if (!telemetry.ok) return errorResponse(telemetry.error);
@@ -1539,6 +1579,23 @@ export function registerBrowserCapabilities(
           }
         }
       } catch (error) {
+        if (
+          params.action === "list" &&
+          error instanceof APIError &&
+          error.status === 429
+        ) {
+          const retryAfter = error.headers?.get("retry-after");
+          const wait =
+            retryAfter && /^\d+$/.test(retryAfter)
+              ? `wait ${retryAfter} seconds`
+              : "wait";
+          throwToolError(
+            "manage_browsers",
+            params.action,
+            error,
+            `${wait} before retrying manage_browsers action "list" with the same arguments.`,
+          );
+        }
         const note = [
           params.action === "save_profile"
             ? saveProfileErrorNote(error)

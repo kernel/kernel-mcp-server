@@ -339,6 +339,7 @@ describe("MCP toolsets by granted permission", () => {
       ]),
     );
     for (const hidden of [
+      "manage_projects",
       "manage_api_keys",
       "manage_workload_identity",
       "manage_tasks",
@@ -355,6 +356,13 @@ describe("MCP toolsets by granted permission", () => {
   test("lists the task tools for a task action", async () => {
     expect(await toolsFor(["tasks:read"])).toContain("manage_tasks");
   });
+
+  test.each(["organizations:read", "projects:read"])(
+    "lists project and organization actions for %s",
+    async (permission) => {
+      expect(await toolsFor([permission])).toContain("manage_projects");
+    },
+  );
 
   test("an entitled toolset still needs a granted action", async () => {
     expect(await toolsFor(["vaults:read"])).toContain("manage_vaults");

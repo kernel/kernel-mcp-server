@@ -14,6 +14,7 @@ import {
 } from "@/lib/mcp/responses";
 import {
   connectionContextFromAuthInfo,
+  projectForOperation,
   projectSelectionInputSchema,
   requestedProject,
 } from "@/lib/mcp/project-selection";
@@ -21,17 +22,18 @@ import { paginationParams } from "@/lib/mcp/schemas";
 
 const projectLimitsNote =
   'concurrent_sessions_used counts active on-demand browsers and pool reservations in this project. compare it to max_concurrent_sessions, or, when there is no override, default_project_max_concurrent_sessions from manage_projects action "get_org_limits". a null max_browser_creates_per_minute means no project rate cap; organization rate limits still apply.';
+const usageNote =
+  "period is the current UTC billing month: start is inclusive and end is exclusive. usd amounts are decimal strings. as_of timestamps billing figures cached for up to 5 minutes; contract rates refresh hourly and can be up to 24 hours stale if refresh fails. cap settings and reached status are live. spending_cap is null if no cap is configured; percent_used can exceed 100. a reached cap blocks billable writes until it is increased or the next UTC month begins.";
 
 export function registerProjectCapabilities(
   server: McpServer,
   dependencies: McpDependencies = defaultMcpDependencies,
 ) {
-  // manage_projects -- Create, list, get, update, delete, and manage organization project limits
   server.registerTool(
     "manage_projects",
     {
       description:
-        'manage KERNEL projects: "create", "list", "get", "update" (rename/archive), "delete" (empty projects), "get_limits" (limits and usage), or "update_limits". for the authenticated organization, use "get_org_limits" for limits and usage, "update_org_limits" for the default project cap, or "get_entitlements" for effective access.',
+        'manage KERNEL projects: "create", "list", "get", "update" (rename/archive), or "delete" (empty projects). use "get_limits" or "update_limits" for resource limits and "get_usage" for month-to-date project usage and spending caps. for the organization, "get_org_limits" reads resource limits, "update_org_limits" sets the default project cap, "get_entitlements" reads effective access, and "get_org_usage" reads month-to-date usage, credits, and spending caps.',
       inputSchema: z.object({
         action: z
           .enum([
@@ -45,15 +47,17 @@ export function registerProjectCapabilities(
             "get_org_limits",
             "update_org_limits",
             "get_entitlements",
+            "get_usage",
+            "get_org_usage",
           ])
           .describe(
-            "operation to perform. org actions take no project selector; update_org_limits needs an organization-wide connection.",
+            "operation to perform. org actions take no project selector; get_org_usage and update_org_limits need an organization-wide connection.",
           ),
         ...projectSelectionInputSchema({
           project:
-            "project name or id. required for get, update, delete, get_limits, and update_limits.",
+            "project name or id. required for get, update, delete, get_limits, and update_limits. (get_usage) required on an organization-wide connection; on a fixed-project connection omit or use the id from get_connection_context (no arguments).",
           project_id:
-            "deprecated: use `project` instead. project id. required for get, update, delete, get_limits, and update_limits.",
+            "deprecated: use `project` instead. accepts a project id under the same rules.",
         }),
         name: z
           .string()
@@ -159,6 +163,26 @@ export function registerProjectCapabilities(
             }
             return jsonResponse(await client.organization.limits.retrieve());
           }
+          case "get_org_usage": {
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+            ]);
+            if (unused) return unused;
+            if (
+              connectionContextFromAuthInfo(auth).scope.kind !== "organization"
+            ) {
+              return errorResponse(
+                "error: get_org_usage requires an organization-wide connection.",
+              );
+            }
+            const usage = await client.organization.usage.retrieve({
+              signal: ctx.mcpReq.signal,
+            });
+            return jsonResponse({
+              ...usage,
+              note: `${usageNote} gross usage spend is before credits and excludes subscription fees, taxes, and invoice adjustments. net spend subtracts credits applied to this month's invoices; credits.used_usd can include earlier months. spending_cap.used_usd subtracts the cap's configured credit offset from gross spend.`,
+            });
+          }
           case "update_org_limits": {
             const unused = rejectUnusedFields(params.action, params, [
               "action",
@@ -244,6 +268,27 @@ export function registerProjectCapabilities(
             }
             await client.projects.delete(idOrName);
             return textResponse("project deleted successfully");
+          }
+          case "get_usage": {
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+              "project",
+              "project_id",
+            ]);
+            if (unused) return unused;
+            const idOrName = projectForOperation(auth, params);
+            if (!idOrName) {
+              return errorResponse(
+                "error: project or project_id is required for get_usage on an organization-wide connection.",
+              );
+            }
+            const usage = await client.projects.usage.retrieve(idOrName, {
+              signal: ctx.mcpReq.signal,
+            });
+            return jsonResponse({
+              ...usage,
+              note: `${usageNote} the project cap is measured against gross spend before organization credits. if org_spending_cap_reached is true, billable writes are blocked even if the project cap has not been reached.`,
+            });
           }
           case "get_limits": {
             const idOrName = requestedProject(params);

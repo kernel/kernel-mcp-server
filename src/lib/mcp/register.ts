@@ -96,6 +96,7 @@ type McpResourceKind =
   | "deployments"
   | "extensions"
   | "invocations"
+  | "organizations"
   | "profiles"
   | "projects"
   | "proxies"
@@ -116,7 +117,7 @@ const mcpToolsetRequirements: Record<
   tasks: ["tasks"],
   docs: "any",
   browsers: ["browsers"],
-  projects: ["projects"],
+  projects: ["projects", "organizations"],
   api_keys: "never",
   audit_logs: "never",
   workload_identity: "never",

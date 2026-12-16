@@ -218,7 +218,10 @@ describe("kernel-managed payment tools", () => {
       const guidance = body.guidance.join(" ");
       expect(guidance).toContain("supports only advertised fill");
       expect(guidance).toContain("registrable domain");
-      expect(guidance).toContain("no more than 24 hours");
+      expect(guidance).toContain("spec.expires_at is in UTC");
+      expect(guidance).toContain(
+        "no more than 24 hours after creation, and no later than the end of the card expiry month",
+      );
       expect(guidance).toContain("mcp intentionally cannot create one");
       expect(
         body.hints.invocation.map(
