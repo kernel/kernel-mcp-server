@@ -1794,11 +1794,11 @@ describe("manage_browsers host platform", () => {
       expect(tool?.inputSchema.properties?.viewport_width).toMatchObject({
         description: expect.stringContaining("800x520, 800x600"),
       });
-      expect(
-        tool?.inputSchema.properties?.viewport_refresh_rate,
-      ).toMatchObject({
-        description: expect.stringContaining("macos accepts only 60"),
-      });
+      expect(tool?.inputSchema.properties?.viewport_refresh_rate).toMatchObject(
+        {
+          description: expect.stringContaining("macos accepts only 60"),
+        },
+      );
       for (const invalid of [
         { ...args, viewport_height: 768 },
         { ...args, viewport_refresh_rate: 30 },
@@ -1835,10 +1835,7 @@ describe("manage_browsers host platform", () => {
           platform: { os: "linux" },
           viewport: { width: 800, height: 768, refresh_rate: 30 },
         },
-        [
-          "brr_test",
-          { viewport: { width: 3024, height: 1964, force: false } },
-        ],
+        ["brr_test", { viewport: { width: 3024, height: 1964, force: false } }],
       ]);
     } finally {
       await close();

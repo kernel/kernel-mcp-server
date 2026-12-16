@@ -164,7 +164,9 @@ export function registerProjectCapabilities(
             return jsonResponse(await client.organization.limits.retrieve());
           }
           case "get_org_usage": {
-            const unused = rejectUnusedFields(params.action, params, ["action"]);
+            const unused = rejectUnusedFields(params.action, params, [
+              "action",
+            ]);
             if (unused) return unused;
             if (
               connectionContextFromAuthInfo(auth).scope.kind !== "organization"
