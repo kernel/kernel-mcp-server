@@ -10,6 +10,7 @@ type PaginatedPage<T> = {
   getPaginatedItems(): T[];
   has_more?: boolean | null;
   next_offset?: number | null;
+  next_page_token?: string | null;
 };
 
 type JsonItemsResponseOptions<T, U = T> = {
@@ -25,6 +26,7 @@ type ItemsJsonResponseOptions<T, U = T> = JsonItemsResponseOptions<T, U> & {
   emptyText?: string;
   has_more?: boolean | null;
   next_offset?: number | null;
+  next_page_token?: string | null;
 };
 
 export function textResponse(text: string) {
@@ -42,6 +44,7 @@ export function itemsJsonResponse<T, U = T>(
   // Keep the response shape uniform JSON for every list outcome. When empty,
   // surface emptyText as a `note` (e.g. setup guidance) rather than swapping to
   // a plain-text body, so agents always get { items, has_more, next_offset }.
+  // Lists paged by token return next_page_token instead of next_offset.
   const note =
     items.length === 0 ? (options.emptyText ?? options.note) : options.note;
 
@@ -49,6 +52,7 @@ export function itemsJsonResponse<T, U = T>(
     items: options.mapItem ? items.map(options.mapItem) : items,
     has_more: options.has_more,
     next_offset: options.next_offset,
+    next_page_token: options.next_page_token,
     ...(note && { note }),
   });
 }
@@ -61,6 +65,7 @@ export function paginatedJsonResponse<T, U = T>(
     ...options,
     has_more: page.has_more,
     next_offset: page.next_offset,
+    next_page_token: page.next_page_token,
   });
 }
 

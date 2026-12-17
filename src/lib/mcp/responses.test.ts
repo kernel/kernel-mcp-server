@@ -13,6 +13,7 @@ import { describe, expect, test } from "bun:test";
 import {
   errorResponse,
   jsonResponse,
+  paginatedJsonResponse,
   throwToolError,
 } from "@/lib/mcp/responses";
 import { z } from "zod";
@@ -39,6 +40,34 @@ describe("jsonResponse", () => {
     expect(jsonResponse({ a: 1, b: [2] }).content[0].text).toBe(
       '{"a":1,"b":[2]}',
     );
+  });
+});
+
+describe("paginatedJsonResponse", () => {
+  test("returns next_offset for offset-paged lists", () => {
+    const page = {
+      getPaginatedItems: () => [{ id: "a" }],
+      has_more: true,
+      next_offset: 1,
+    };
+    expect(JSON.parse(paginatedJsonResponse(page).content[0].text)).toEqual({
+      items: [{ id: "a" }],
+      has_more: true,
+      next_offset: 1,
+    });
+  });
+
+  test("returns next_page_token for token-paged lists", () => {
+    const page = {
+      getPaginatedItems: () => [{ id: "a" }],
+      has_more: true,
+      next_page_token: "tok",
+    };
+    expect(JSON.parse(paginatedJsonResponse(page).content[0].text)).toEqual({
+      items: [{ id: "a" }],
+      has_more: true,
+      next_page_token: "tok",
+    });
   });
 });
 
