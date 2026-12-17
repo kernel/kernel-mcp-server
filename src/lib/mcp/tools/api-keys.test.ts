@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test";
-import { connectTestMcp } from "@/lib/mcp/mcp-test-fixtures";
+import { connectTestMcp, toolResultJSON } from "@/lib/mcp/mcp-test-fixtures";
 import { registerAPIKeyCapabilities } from "@/lib/mcp/tools/api-keys";
 
 async function callAPIKeys(apiKeys: unknown, args: Record<string, unknown>[]) {
@@ -61,6 +61,16 @@ describe("manage_api_keys SDK parity", () => {
         enum: ["user", "service_account"],
       });
       expect(tool?.inputSchema.properties).toHaveProperty("created_by");
+      expect(tool?.inputSchema.properties?.source_ip_restricted).toMatchObject({
+        type: "boolean",
+        description: expect.stringContaining("omit to include both"),
+      });
+      expect(tool?.inputSchema.properties?.source_networks).toMatchObject({
+        type: "array",
+        description: expect.stringContaining(
+          "[] removes the key-level restriction",
+        ),
+      });
       expect(tool?.inputSchema.properties?.project_id).toMatchObject({
         description: expect.stringContaining('"org"'),
       });
@@ -133,6 +143,17 @@ describe("manage_api_keys SDK parity", () => {
         policy,
       },
     ]);
+  });
+
+  test("explains the creation-time source restriction returned for a personal key", async () => {
+    const key = { id: "key_1", source_networks: ["203.0.113.7/32"] };
+    const [result] = await callAPIKeys({ create: async () => key }, [
+      { action: "create", name: "restricted" },
+    ]);
+    expect(toolResultJSON(result)).toMatchObject({
+      ...key,
+      note: expect.stringContaining('manage_api_keys action "update"'),
+    });
   });
 
   test("creates a service-account key with a source-ip condition", async () => {
@@ -224,6 +245,37 @@ describe("manage_api_keys SDK parity", () => {
     expect(JSON.stringify(result.content)).toContain("authorization cache");
   });
 
+  test("sets, clears, and omits source networks without requiring a policy", async () => {
+    const networks = ["203.0.113.0/24", "2001:db8::/32"];
+    const calls: unknown[] = [];
+    const [set, clear, rename] = await callAPIKeys(
+      {
+        update: async (id: string, params: { source_networks?: string[] }) => {
+          calls.push([id, params]);
+          return {
+            id,
+            source_networks: params.source_networks?.length
+              ? params.source_networks
+              : null,
+          };
+        },
+      },
+      [
+        { action: "update", api_key_id: "key_1", source_networks: networks },
+        { action: "update", api_key_id: "key_1", source_networks: [] },
+        { action: "update", api_key_id: "key_1", name: "renamed" },
+      ],
+    );
+    expect(calls).toEqual([
+      ["key_1", { source_networks: networks }],
+      ["key_1", { source_networks: [] }],
+      ["key_1", { name: "renamed" }],
+    ]);
+    expect(toolResultJSON(set).source_networks).toEqual(networks);
+    expect(toolResultJSON(clear).source_networks).toBeNull();
+    expect(rename.isError).toBeUndefined();
+  });
+
   test("forwards list/get filters including false and zero offsets", async () => {
     const calls: unknown[] = [];
 
@@ -253,12 +305,15 @@ describe("manage_api_keys SDK parity", () => {
           created_by: "user_1",
           project_id: "org",
           status: "expired",
+          source_ip_restricted: false,
           sort_by: "last_used_at",
           sort_direction: "asc",
           limit: 5,
           offset: 0,
         },
         { action: "get", api_key_id: "key_1", include_deleted: false },
+        { action: "list", source_ip_restricted: true },
+        { action: "list" },
       ],
     );
 
@@ -274,6 +329,7 @@ describe("manage_api_keys SDK parity", () => {
           created_by: "user_1",
           project_id: "org",
           status: "expired",
+          source_ip_restricted: false,
           sort_by: "last_used_at",
           sort_direction: "asc",
           limit: 5,
@@ -281,6 +337,8 @@ describe("manage_api_keys SDK parity", () => {
         },
       ],
       ["get", "key_1", { include_deleted: false }],
+      ["list", { source_ip_restricted: true }],
+      ["list", {}],
     ]);
   });
 
@@ -374,6 +432,12 @@ describe("manage_api_keys SDK parity", () => {
           service_account_id: "svc_1",
         },
         { action: "update", api_key_id: "key_1" },
+        { action: "update", api_key_id: "key_1", source_networks: null },
+        {
+          action: "update",
+          api_key_id: "key_1",
+          source_networks: ["203.0.113.7"],
+        },
         {
           action: "create",
           name: "too-many-networks",
@@ -435,6 +499,16 @@ describe("manage_api_keys SDK parity", () => {
       "list",
       { project_id: null },
       'error: project_id cannot be null for list; use "org" for org-wide keys.',
+    ],
+    [
+      "create",
+      { name: "new", source_networks: [] },
+      "error: source_networks is update-only.",
+    ],
+    [
+      "rotate",
+      { source_ip_restricted: false },
+      "error: source_ip_restricted is list-only.",
     ],
   ])(
     "rejects %s parameters the SDK would drop: %p",

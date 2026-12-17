@@ -10,6 +10,7 @@ export const KERNEL_MCP_TOOL_NAMES = [
   "list_audit_logs",
   "manage_api_keys",
   "manage_apps",
+  "manage_audit_log_export_destinations",
   "manage_auth_connections",
   "manage_browser_files",
   "manage_browser_pools",

@@ -1184,6 +1184,106 @@ describe("manage_browsers location, memory, and conditional allowlists", () => {
     }
   });
 
+  test("returns proxy-derived location and explains asynchronous proxy changes", async () => {
+    const location = {
+      timezone: "America/Toronto",
+      locale: "en-CA",
+      timezone_source: "proxy",
+      locale_source: "proxy",
+    };
+    const calls: unknown[] = [];
+    const { client, close } = await connectTestMcp(
+      registerBrowserCapabilities,
+      {
+        browsers: {
+          update: async (sessionId: string, params: unknown) => {
+            calls.push([sessionId, params]);
+            return { session_id: sessionId, location };
+          },
+        },
+      },
+    );
+    try {
+      const { tools } = await client.listTools();
+      expect(tools[0].inputSchema.properties?.location).toMatchObject({
+        description: expect.stringContaining(
+          "managed proxy's configured geography",
+        ),
+      });
+      expect(tools[0].inputSchema.properties?.start_url).toMatchObject({
+        description: expect.stringContaining(
+          "(create) url to open after location settings are applied",
+        ),
+      });
+      const update = {
+        proxy: { id: "prx_test" },
+        location: { timezone: null },
+      };
+      const result = await client.callTool({
+        name: "manage_browsers",
+        arguments: { action: "update", session_id: "brr_test", ...update },
+      });
+      expect(calls).toEqual([["brr_test", update]]);
+      expect(toolResultJSON(result)).toMatchObject({
+        browser: { location },
+        note: expect.stringContaining("traffic switches asynchronously"),
+      });
+    } finally {
+      await close();
+    }
+  });
+
+  test.each([
+    [
+      "browser_location_unconfirmed",
+      { proxy: { id: "prx_test" } },
+      'create a new browser with manage_browsers action "create"',
+    ],
+    [
+      undefined,
+      { location: { locale: "en-CA" } },
+      'retry manage_browsers action "update" with session_id and location',
+    ],
+    [
+      undefined,
+      { location: { locale: "en-CA" }, proxy: { id: "prx_test" } },
+      undefined,
+    ],
+  ])(
+    "gives browser location recovery guidance (%s)",
+    async (code, update, guidance) => {
+      const { client, close } = await connectTestMcp(
+        registerBrowserCapabilities,
+        {
+          browsers: {
+            update: async () => {
+              throw APIError.generate(
+                409,
+                { code, message: "location update failed" },
+                undefined,
+                new Headers(),
+              );
+            },
+          },
+        },
+      );
+      try {
+        const result = await client.callTool({
+          name: "manage_browsers",
+          arguments: { action: "update", session_id: "brr_test", ...update },
+        });
+        expect(result.isError).toBe(true);
+        if (guidance) {
+          expect(toolResultText(result)).toContain(guidance);
+        } else {
+          expect(toolResultText(result)).not.toContain("retry manage_browsers");
+        }
+      } finally {
+        await close();
+      }
+    },
+  );
+
   test("upgrades deprecated video_memory values with a warning", async () => {
     const creates: unknown[] = [];
     const { client, close } = await connectTestMcp(
@@ -1727,7 +1827,7 @@ describe("manage_browsers host platform", () => {
       expect(platform?.description).toContain(
         "active start-up or enterprise plan (including start-up trials)",
       );
-      expect(platform?.description).toContain("profile_id/profile_name");
+      expect(platform?.description).not.toContain("profile_id/profile_name");
       expect(platform?.description).toContain(
         "bandwidth, standby_idle_timeout_seconds",
       );
@@ -1741,10 +1841,20 @@ describe("manage_browsers host platform", () => {
       const created = toolResultJSON(
         await client.callTool({
           name: "manage_browsers",
-          arguments: { action: "create", platform: { os: "macos" } },
+          arguments: {
+            action: "create",
+            platform: { os: "macos" },
+            profile_name: "saved-login",
+            save_profile_changes: false,
+          },
         }),
       );
-      expect(creates).toEqual([{ platform: { os: "macos" } }]);
+      expect(creates).toEqual([
+        {
+          platform: { os: "macos" },
+          profile: { name: "saved-login", save_changes: false },
+        },
+      ]);
       expect(created.browser.platform).toEqual({ os: "macos" });
 
       const update = await client.callTool({

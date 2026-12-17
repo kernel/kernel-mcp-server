@@ -34,7 +34,7 @@ const fieldLabel = () =>
 const credentialFieldType = z
   .enum(["text", "email", "password", "totp", "passkey"])
   .describe(
-    'credential field type. passkeys are not selector-filled; when advertised, use manage_vault_items action "invoke" with operation "arm_passkey" to sign in or "register_passkey" to create one.',
+    'text, email, password, and totp have collection form inputs; passkey does not. direct totp values are nonempty canonical base32 seeds (rfc 4648, case-insensitive, optional padding), not setup links or codes. passkeys are not selector-filled; when advertised, use manage_vault_items action "invoke" with operation "arm_passkey" to sign in or operation "register_passkey" to create one.',
   );
 const fieldDefinitionShape = {
   name: fieldName().describe(
@@ -72,7 +72,7 @@ const definition = z
     value: text()
       .optional()
       .describe(
-        "optional initial value. omit secrets for private human collection; totp uses a generator seed and passkey uses a json-encoded fido cxf passkey object. neither accepts a current code or hosted form input. to create a passkey on a website, leave an optional passkey field empty and use register_passkey.",
+        "optional initial value matching the declared type. omit secrets for private human collection. for passkey, use a json-encoded fido cxf passkey object, or leave an optional passkey field unset for browser registration.",
       ),
   })
   .strict()
@@ -217,11 +217,20 @@ const updateSpec = z
         "field names must be unique.",
       )
       .describe(
-        "field definitions to append after removals. set values for added fields in fields in the same update; a required totp or passkey field needs a value there. an optional empty passkey field can be populated later with register_passkey.",
+        "field definitions to append after removals. the resulting names must be unique, with at most 32 fields. set any initial values in fields in the same update. a required passkey needs a value there; a required totp can be left unset for collection.",
       )
       .optional(),
     fields: z
-      .record(fieldName(), z.object({ value: text().nullable() }).strict())
+      .record(
+        fieldName(),
+        z.strictObject({
+          value: text()
+            .nullable()
+            .describe(
+              "replacement value matching the field type (up to 16 kib in utf-8). null or empty string clears the stored value immediately; clearing a required passkey is not allowed.",
+            ),
+        }),
+      )
       .refine(
         (fields) =>
           Object.keys(fields).length >= 1 && Object.keys(fields).length <= 32,
@@ -239,11 +248,7 @@ const updateSpec = z
   )
   .refine((spec) =>
     (spec.add_fields ?? []).every((field) => {
-      if (
-        field.required === false ||
-        (field.type !== "totp" && field.type !== "passkey")
-      )
-        return true;
+      if (field.required === false || field.type !== "passkey") return true;
       const value = spec.fields?.[field.name]?.value;
       return typeof value === "string" && value.length > 0;
     }),

@@ -24,7 +24,7 @@ export function registerAPIKeyCapabilities(
     "manage_api_keys",
     {
       description:
-        "manage KERNEL api keys: create personal/service-account keys, list or get masked keys, update names/policies, rotate, or delete. policies deny unlisted access and may use source_ip; service-account keys require an administrator, project, and policy. create/rotate return plaintext once—keep it secret. delete/immediate rotation end attributed browsers asynchronously and discard unsaved changes; grace or natural expiry does not.",
+        "manage KERNEL api keys: create personal/service-account keys, list or get masked keys, update names, policies, or network restrictions, rotate, or delete. policies deny unlisted access and may use source_ip; service-account keys require an administrator, project, and policy. create/rotate return plaintext once—keep it secret. delete/immediate rotation end attributed browsers asynchronously and discard unsaved changes; grace or natural expiry does not.",
       inputSchema: z.object({
         action: z
           .enum(["create", "list", "get", "update", "rotate", "delete"])
@@ -81,6 +81,12 @@ export function registerAPIKeyCapabilities(
             '(create, update) allow statements for a scoped key; omitted grants are denied. resources use projects/{project_id}/{kind}/{id} and allow wildcards. update fully replaces the policy without changing the key; requires api_keys:set_policy. omit to keep it; null is invalid. action can use whole-component wildcards: "browsers:*" for all browsers actions, "*:delete" for deletion actions the resource supports, or "*:*" for all its actions. partial wildcards and bare "*" are invalid. saved policies list concrete actions, not future additions; grant api_keys:issue_beyond_expiry explicitly.',
           )
           .optional(),
+        source_networks: z
+          .array(z.union([z.cidrv4(), z.cidrv6()]))
+          .describe(
+            "(update) replacement cidr networks, enforced separately from policy. [] removes the key-level restriction; omit to keep it. requires api_keys:set_policy.",
+          )
+          .optional(),
         expire_in_days: z
           .number()
           .int()
@@ -116,6 +122,12 @@ export function registerAPIKeyCapabilities(
           .enum(["active", "expired", "deleted", "all"])
           .describe(
             "(list) status filter. active excludes deleted and expired keys (default); expired excludes deleted keys; all returns every key.",
+          )
+          .optional(),
+        source_ip_restricted: z
+          .boolean()
+          .describe(
+            "(list) true matches keys with source_networks or a source_ip condition on every policy statement. false matches keys usable from any network. omit to include both.",
           )
           .optional(),
         sort_by: z
@@ -185,6 +197,15 @@ export function registerAPIKeyCapabilities(
           "error: principal_type and created_by are list-only.",
         );
       }
+      if (
+        params.action !== "list" &&
+        params.source_ip_restricted !== undefined
+      ) {
+        return errorResponse("error: source_ip_restricted is list-only.");
+      }
+      if (params.action !== "update" && params.source_networks !== undefined) {
+        return errorResponse("error: source_networks is update-only.");
+      }
       if (params.action !== "rotate" && params.expire_in_days !== undefined) {
         return errorResponse("error: expire_in_days is rotate-only.");
       }
@@ -241,7 +262,15 @@ export function registerAPIKeyCapabilities(
               createParams.service_account_id = params.service_account_id;
             }
             const apiKey = await client.apiKeys.create(createParams);
-            return jsonResponse(apiKey);
+            return jsonResponse(
+              params.service_account_id === undefined &&
+                apiKey.source_networks?.length
+                ? {
+                    ...apiKey,
+                    note: 'the organization restricts new personal keys to the address KERNEL received the creation request from. this key works only from its source_networks, independently of its policy. to change the restriction, use manage_api_keys action "update" with api_key_id and source_networks.',
+                  }
+                : apiKey,
+            );
           }
           case "list": {
             const page = await client.apiKeys.list({
@@ -263,6 +292,9 @@ export function registerAPIKeyCapabilities(
                 project_id: params.project_id,
               }),
               ...(params.status !== undefined && { status: params.status }),
+              ...(params.source_ip_restricted !== undefined && {
+                source_ip_restricted: params.source_ip_restricted,
+              }),
               ...(params.sort_by !== undefined && { sort_by: params.sort_by }),
               ...(params.sort_direction !== undefined && {
                 sort_direction: params.sort_direction,
@@ -288,14 +320,21 @@ export function registerAPIKeyCapabilities(
             if (!params.api_key_id) {
               return errorResponse("error: api_key_id is required for update.");
             }
-            if (params.name === undefined && params.policy === undefined) {
+            if (
+              params.name === undefined &&
+              params.policy === undefined &&
+              params.source_networks === undefined
+            ) {
               return errorResponse(
-                "error: update requires at least one of name or policy.",
+                "error: update requires at least one of name, policy, or source_networks.",
               );
             }
             const apiKey = await client.apiKeys.update(params.api_key_id, {
               ...(params.name !== undefined && { name: params.name }),
               ...(params.policy !== undefined && { policy: params.policy }),
+              ...(params.source_networks !== undefined && {
+                source_networks: params.source_networks,
+              }),
             });
             return jsonResponse(
               params.policy === undefined

@@ -1,5 +1,6 @@
 /// <reference types="bun-types" />
 import { describe, expect, test } from "bun:test";
+import { APIError, Kernel } from "@onkernel/sdk";
 import {
   connectTestMcp,
   toolResultJSON,
@@ -14,9 +15,14 @@ function proxyClient(creates: unknown[], lists: unknown[] = []) {
         creates.push(params);
         return { id: "proxy-1" };
       },
-      list: async (params: unknown) => {
+      list: (params: unknown) => {
         lists.push(params);
-        return { getPaginatedItems: () => [], has_more: false };
+        return {
+          withResponse: async () => ({
+            data: { getPaginatedItems: () => [], has_more: false },
+            response: new Response(),
+          }),
+        };
       },
     },
   };
@@ -329,6 +335,130 @@ describe("manage_proxies", () => {
     }
   });
 
+  test("returns proxy cursor and legacy offset pagination from SDK headers", async () => {
+    const urls: URL[] = [];
+    const cursor = "opaque/+token=";
+    const sdk = new Kernel({
+      apiKey: "test-only",
+      baseURL: "https://api.example.test",
+      maxRetries: 0,
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        urls.push(url);
+        return Response.json([{ id: "prx_1" }], {
+          headers: url.searchParams.has("page_token")
+            ? { "x-has-more": "false" }
+            : url.searchParams.get("offset") === "1000"
+              ? { "x-has-more": "false", "x-next-offset": "0" }
+              : {
+                  "x-has-more": "true",
+                  "x-next-offset": "1000",
+                  "x-next-page-token": cursor,
+                },
+        });
+      },
+    });
+    const { client, close } = await connectTestMcp(registerProxyTools, sdk);
+    const call = (args: Record<string, unknown>) =>
+      client.callTool({ name: "manage_proxies", arguments: args });
+    try {
+      const { tools } = await client.listTools();
+      expect(tools[0].inputSchema.properties?.limit).toMatchObject({
+        maximum: 1000,
+      });
+      expect(tools[0].inputSchema.properties?.page_token).toMatchObject({
+        type: "string",
+      });
+
+      const filters = {
+        action: "list",
+        query: "office",
+        limit: 1000,
+        offset: 0,
+      };
+      const first = toolResultJSON(await call(filters));
+      expect(first).toEqual({
+        items: [{ id: "prx_1" }],
+        has_more: true,
+        next_offset: 1000,
+        next_page_token: cursor,
+      });
+      expect(urls).toHaveLength(1);
+      expect(urls[0].pathname).toBe("/proxies");
+      expect(Object.fromEntries(urls[0].searchParams)).toEqual({
+        query: "office",
+        limit: "1000",
+        offset: "0",
+      });
+
+      expect(
+        toolResultJSON(
+          await call({ ...filters, page_token: first.next_page_token }),
+        ),
+      ).toEqual({
+        items: [{ id: "prx_1" }],
+        has_more: false,
+        next_page_token: null,
+      });
+      expect(urls).toHaveLength(2);
+      expect(Object.fromEntries(urls[1].searchParams)).toEqual({
+        page_token: cursor,
+        query: "office",
+        offset: "0",
+        limit: "1000",
+      });
+
+      expect(
+        toolResultJSON(await call({ ...filters, offset: 1000 })),
+      ).toEqual({
+        items: [{ id: "prx_1" }],
+        has_more: false,
+        next_offset: 0,
+        next_page_token: null,
+      });
+
+      for (const args of [
+        { action: "list", limit: 1001 },
+        { action: "list", page_token: "" },
+        { action: "list_reserved_ips", page_token: cursor },
+      ]) {
+        expect((await call(args)).isError).toBe(true);
+      }
+      expect(urls).toHaveLength(3);
+    } finally {
+      await close();
+    }
+  });
+
+  test("reports the proxy list rate-limit retry delay", async () => {
+    const { client, close } = await connectTestMcp(registerProxyTools, {
+      proxies: {
+        list: () => ({
+          withResponse: async () => {
+            throw APIError.generate(
+              429,
+              { message: "rate limit exceeded" },
+              undefined,
+              new Headers({ "retry-after": "15" }),
+            );
+          },
+        }),
+      },
+    });
+    try {
+      const result = await client.callTool({
+        name: "manage_proxies",
+        arguments: { action: "list", page_token: "cursor" },
+      });
+      expect(result.isError).toBe(true);
+      expect(toolResultText(result)).toContain(
+        'wait 15 seconds before retrying manage_proxies action "list"',
+      );
+    } finally {
+      await close();
+    }
+  });
+
   test("pins, filters, and moves reserved IPv4 addresses", async () => {
     const creates: unknown[] = [];
     const updates: unknown[][] = [];
@@ -493,7 +623,7 @@ describe("manage_proxies", () => {
           action: "list_reserved_ips",
           ip_country: "GB",
           status: "active",
-          limit: 5,
+          limit: 1000,
           offset: 0,
         },
       });
@@ -511,7 +641,7 @@ describe("manage_proxies", () => {
         proxy_count: 1,
       });
       expect(calls).toEqual([
-        ["list", { country: "GB", status: "active", limit: 5, offset: 0 }],
+        ["list", { country: "GB", status: "active", limit: 1000, offset: 0 }],
         ["get", "203.0.113.10"],
       ]);
     } finally {

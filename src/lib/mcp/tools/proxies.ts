@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { APIError } from "@onkernel/sdk";
 import { z } from "zod";
 import {
   defaultMcpDependencies,
@@ -6,6 +7,7 @@ import {
 } from "@/lib/mcp/dependencies";
 import {
   errorResponse,
+  itemsJsonResponse,
   jsonResponse,
   paginatedJsonResponse,
   textResponse,
@@ -168,7 +170,23 @@ export function registerProxyTools(
           .enum(["http", "https"])
           .describe("(create) protocol for the proxy connection.")
           .optional(),
-        ...paginationParams,
+        limit: z
+          .number()
+          .int()
+          .min(1)
+          .max(1000)
+          .describe("(list, list_reserved_ips) page size, 1-1000; default 20.")
+          .optional(),
+        offset: paginationParams.offset.describe(
+          "(list, list_reserved_ips) skip this many results (default 0). for list, prefer page_token; offset is ignored when page_token is set.",
+        ),
+        page_token: z
+          .string()
+          .min(1)
+          .describe(
+            "(list) next_page_token from the previous page. keep the same filters and limit.",
+          )
+          .optional(),
       }),
       annotations: {
         title: "manage KERNEL proxy configurations",
@@ -192,6 +210,9 @@ export function registerProxyTools(
           );
         }
         const idOrName = params.id_or_name ?? params.proxy_id;
+        if (params.action !== "list" && params.page_token !== undefined) {
+          return errorResponse("error: page_token is list-only.");
+        }
         if (
           params.action !== "list_reserved_ips" &&
           (params.ip_country !== undefined || params.status !== undefined)
@@ -242,16 +263,28 @@ export function registerProxyTools(
             return jsonResponse(proxy);
           }
           case "list": {
-            const page = await client.proxies.list({
-              ...(params.name && { name: params.name }),
-              ...(params.query && { query: params.query }),
-              ...(params.ip_address !== undefined && {
-                ip_address: params.ip_address,
+            const { data: page, response } = await client.proxies
+              .list({
+                ...(params.name && { name: params.name }),
+                ...(params.query && { query: params.query }),
+                ...(params.ip_address !== undefined && {
+                  ip_address: params.ip_address,
+                }),
+                ...(params.limit !== undefined && { limit: params.limit }),
+                ...(params.offset !== undefined && { offset: params.offset }),
+                ...(params.page_token !== undefined && {
+                  page_token: params.page_token,
+                }),
+              })
+              .withResponse();
+            const nextOffset = response.headers.get("x-next-offset");
+            return itemsJsonResponse(page.getPaginatedItems(), {
+              has_more: page.has_more,
+              ...(params.page_token === undefined && {
+                next_offset:
+                  nextOffset === null ? null : Number.parseInt(nextOffset, 10),
               }),
-              ...(params.limit !== undefined && { limit: params.limit }),
-              ...(params.offset !== undefined && { offset: params.offset }),
-            });
-            return paginatedJsonResponse(page, {
+              next_page_token: page.next_page_token,
               emptyText: "no proxies found",
             });
           }
@@ -337,7 +370,20 @@ export function registerProxyTools(
           }
         }
       } catch (error) {
-        throwToolError("manage_proxies", params.action, error);
+        const retryAfter =
+          params.action === "list" &&
+          error instanceof APIError &&
+          error.status === 429
+            ? error.headers?.get("retry-after")
+            : undefined;
+        throwToolError(
+          "manage_proxies",
+          params.action,
+          error,
+          retryAfter && /^\d+$/.test(retryAfter)
+            ? `wait ${retryAfter} seconds before retrying manage_proxies action "list" with the same filters and pagination.`
+            : undefined,
+        );
       }
     },
   );

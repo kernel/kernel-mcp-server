@@ -23,6 +23,24 @@ describe("manage_credentials SDK coverage", () => {
       },
     });
     try {
+      const tool = (await client.listTools()).tools[0];
+      expect(tool.inputSchema.properties?.sso_provider).toMatchObject({
+        anyOf: [{ type: "string" }, { type: "null" }],
+      });
+      const rejected = await client.callTool({
+        name: "manage_credentials",
+        arguments: {
+          action: "create",
+          name: "test",
+          domain: "example.com",
+          values: { username: "test" },
+          sso_provider: null,
+        },
+      });
+      expect(rejected.isError).toBe(true);
+      expect(JSON.stringify(rejected)).toContain(
+        "null sso_provider is update-only",
+      );
       await client.callTool({
         name: "manage_credentials",
         arguments: {
@@ -40,6 +58,7 @@ describe("manage_credentials SDK coverage", () => {
           id_or_name: "credential-1",
           remove_value_keys: ["old_username", "old_password"],
           values: { username: "replacement" },
+          sso_provider: null,
         },
       });
 
@@ -57,6 +76,7 @@ describe("manage_credentials SDK coverage", () => {
           {
             remove_value_keys: ["old_username", "old_password"],
             values: { username: "replacement" },
+            sso_provider: null,
           },
         ],
       ]);
