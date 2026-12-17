@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import { APIError } from "@onkernel/sdk";
 import { z } from "zod";
 import {
   defaultMcpDependencies,
@@ -108,7 +109,13 @@ export function registerReplayTools(
           }
         }
       } catch (error) {
-        throwToolError("manage_replays", params.action, error);
+        const note =
+          params.action !== "list" &&
+          error instanceof APIError &&
+          error.status === 410
+            ? "the recording or its browser is no longer available. do not retry with the same ids."
+            : undefined;
+        throwToolError("manage_replays", params.action, error, note);
       }
     },
   );

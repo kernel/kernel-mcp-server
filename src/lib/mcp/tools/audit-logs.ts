@@ -1,4 +1,5 @@
 import type { McpServer } from "@modelcontextprotocol/server";
+import type { AuditLogEntry } from "@onkernel/sdk/resources/audit-logs";
 import { z } from "zod";
 import {
   defaultMcpDependencies,
@@ -7,11 +8,34 @@ import {
 import { connectionContextFromAuthInfo } from "@/lib/mcp/project-selection";
 import {
   errorResponse,
-  jsonResponse,
+  itemsJsonResponse,
   throwToolError,
 } from "@/lib/mcp/responses";
+import { registerAuditLogExportDestinationTool } from "@/lib/mcp/tools/audit-log-export-destinations";
 
 const MAX_RANGE_MS = 30 * 24 * 60 * 60 * 1_000;
+
+function summarizeChangeValues({
+  bucket,
+  kms_key_id,
+  prefix,
+  project_ids,
+  region,
+  role_arn,
+  scope,
+  status,
+}: NonNullable<AuditLogEntry.Change["new"]>) {
+  return {
+    bucket,
+    kms_key_id,
+    prefix,
+    project_ids,
+    region,
+    role_arn,
+    scope,
+    status,
+  };
+}
 
 export function registerAuditLogTools(
   server: McpServer,
@@ -21,7 +45,7 @@ export function registerAuditLogTools(
     "list_audit_logs",
     {
       description:
-        "inspect one page of organization audit activity from an organization-wide connection. returns request time, matched route, method, status, duration, and auth strategy, not personal details or raw request paths. not a bulk export.",
+        "inspect a page of organization audit activity from an organization-wide connection. returns request metadata and committed changes, not personal details or raw request paths. not a bulk export.",
       inputSchema: z.strictObject({
         start: z
           .string()
@@ -34,7 +58,9 @@ export function registerAuditLogTools(
         auth_strategy: z
           .string()
           .min(1)
-          .describe("authentication strategy filter.")
+          .describe(
+            "authentication strategy filter; kernel_staff matches support changes.",
+          )
           .optional(),
         service: z.string().min(1).describe("service name filter.").optional(),
         method: z.string().min(1).describe("http method filter.").optional(),
@@ -99,28 +125,39 @@ export function registerAuditLogTools(
         const page = await client.auditLogs.list(params, {
           signal: ctx.mcpReq.signal,
         });
-        return jsonResponse({
-          items: page
-            .getPaginatedItems()
-            .map(
-              ({
-                timestamp,
-                route,
-                method,
-                status,
-                duration_ms,
-                auth_strategy,
-              }) => ({
-                timestamp,
-                route,
-                method,
-                status,
-                duration_ms,
-                auth_strategy,
-              }),
-            ),
+        const items = page
+          .getPaginatedItems()
+          .map(
+            ({
+              timestamp,
+              route,
+              method,
+              status,
+              duration_ms,
+              auth_strategy,
+              change,
+            }) => ({
+              timestamp,
+              route,
+              method,
+              status,
+              duration_ms,
+              auth_strategy,
+              change: change && {
+                action: change.action,
+                resource_id: change.resource_id,
+                resource_type: change.resource_type,
+                old: change.old && summarizeChangeValues(change.old),
+                new: change.new && summarizeChangeValues(change.new),
+              },
+            }),
+          );
+        return itemsJsonResponse(items, {
           has_more: page.has_more,
           next_page_token: page.next_page_token,
+          note: items.some(({ change }) => change)
+            ? "api changes appear on the request record; KERNEL support changes appear separately with auth_strategy=kernel_staff and no request context. change.old and change.new show only recorded fields; creation has no old side and deletion has no new side."
+            : undefined,
         });
       } catch (error) {
         throwToolError(
@@ -133,4 +170,5 @@ export function registerAuditLogTools(
       }
     },
   );
+  registerAuditLogExportDestinationTool(server, dependencies);
 }

@@ -71,8 +71,9 @@ export function registerCredentialTools(
           .optional(),
         sso_provider: z
           .string()
+          .nullable()
           .describe(
-            "(create, update) sso provider to use (e.g. google, github, microsoft). on update, empty string clears it.",
+            "(create, update) sso provider, e.g. google, github, microsoft. on update, null or empty string removes it; omission preserves it.",
           )
           .optional(),
         totp_secret: z
@@ -128,6 +129,9 @@ export function registerCredentialTools(
         ) {
           return errorResponse("error: remove_value_keys is update-only.");
         }
+        if (params.sso_provider === null && params.action !== "update") {
+          return errorResponse("error: null sso_provider is update-only.");
+        }
         switch (params.action) {
           case "list": {
             const page = await client.credentials.list({
@@ -179,7 +183,7 @@ export function registerCredentialTools(
               domain: params.domain,
               name: params.name,
               values: params.values,
-              ...(params.sso_provider !== undefined && {
+              ...(params.sso_provider != null && {
                 sso_provider: params.sso_provider,
               }),
               ...(params.totp_secret !== undefined && {

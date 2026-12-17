@@ -161,6 +161,7 @@ const standaloneToolsetAliases: Partial<Record<string, McpToolset>> = {
   search_docs: "docs",
   web_search: "search",
   list_audit_logs: "audit_logs",
+  audit_log_export_destinations: "audit_logs",
   execute_playwright_code: "playwright",
   manage_playwright_executors: "playwright",
   browser_repl: "repl",

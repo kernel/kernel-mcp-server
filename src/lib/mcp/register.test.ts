@@ -95,6 +95,7 @@ const EXPECTED_ANNOTATIONS: Record<string, [boolean, boolean, boolean]> = {
   manage_projects: [false, true, false],
   manage_api_keys: [false, true, false],
   list_audit_logs: [true, false, false],
+  manage_audit_log_export_destinations: [false, true, true],
   manage_workload_identity: [false, true, true],
   manage_browser_pools: [false, true, false],
   manage_telemetry_destinations: [false, true, true],
@@ -256,6 +257,36 @@ describe("MCP toolset allowlist", () => {
     },
   );
 
+  test("uses one config gate for both audit log tools", async () => {
+    const previousEnabled = process.env.KERNEL_MCP_ENABLED_TOOLSETS;
+    const previousDisabled = process.env.KERNEL_MCP_DISABLED_TOOLSETS;
+    process.env.KERNEL_MCP_ENABLED_TOOLSETS =
+      "manage_audit_log_export_destinations";
+    delete process.env.KERNEL_MCP_DISABLED_TOOLSETS;
+    try {
+      expect((await captureRegistration(false)).legacyTools).toEqual([
+        "get_connection_context",
+        "list_audit_logs",
+        "manage_audit_log_export_destinations",
+      ]);
+      process.env.KERNEL_MCP_DISABLED_TOOLSETS = "audit_logs";
+      expect((await captureRegistration(false)).legacyTools).toEqual([
+        "get_connection_context",
+      ]);
+    } finally {
+      if (previousEnabled === undefined) {
+        delete process.env.KERNEL_MCP_ENABLED_TOOLSETS;
+      } else {
+        process.env.KERNEL_MCP_ENABLED_TOOLSETS = previousEnabled;
+      }
+      if (previousDisabled === undefined) {
+        delete process.env.KERNEL_MCP_DISABLED_TOOLSETS;
+      } else {
+        process.env.KERNEL_MCP_DISABLED_TOOLSETS = previousDisabled;
+      }
+    }
+  });
+
   test("keeps connection context and only the selected browser controls", async () => {
     const previousEnabled = process.env.KERNEL_MCP_ENABLED_TOOLSETS;
     const previousDisabled = process.env.KERNEL_MCP_DISABLED_TOOLSETS;
@@ -310,6 +341,8 @@ describe("MCP toolsets by granted permission", () => {
       expect.arrayContaining([
         "manage_browsers",
         "manage_api_keys",
+        "list_audit_logs",
+        "manage_audit_log_export_destinations",
         "manage_workload_identity",
         "manage_tasks",
         "manage_proxies",
@@ -341,6 +374,8 @@ describe("MCP toolsets by granted permission", () => {
     for (const hidden of [
       "manage_projects",
       "manage_api_keys",
+      "list_audit_logs",
+      "manage_audit_log_export_destinations",
       "manage_workload_identity",
       "manage_tasks",
       "manage_proxies",

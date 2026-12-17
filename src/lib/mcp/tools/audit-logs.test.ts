@@ -92,6 +92,88 @@ describe("list_audit_logs", () => {
     }
   });
 
+  test("projects committed changes without private request or unrecognized change fields", async () => {
+    const destination = {
+      resource_id: "destination_1",
+      resource_type: "audit_log_export_destination",
+    };
+    const before = { status: "paused" };
+    const after = { status: "active", project_ids: ["proj_1"] };
+    const { client, close } = await connectTestMcp(
+      registerAuditLogTools,
+      {
+        auditLogs: {
+          list: async () => ({
+            getPaginatedItems: () => [
+              {
+                auth_strategy: "api_key",
+                method: "PATCH",
+                path: "/private",
+                change: {
+                  ...destination,
+                  action: "update",
+                  old: { ...before, extra: "not projected" },
+                  new: { ...after, extra: "not projected" },
+                  extra: "not projected",
+                },
+              },
+              {
+                auth_strategy: "kernel_staff",
+                method: "",
+                email: "Kernel support",
+                change: { ...destination, action: "create", new: before },
+              },
+              {
+                auth_strategy: "kernel_staff",
+                method: "",
+                user_id: "user_hidden",
+                change: { ...destination, action: "delete", old: after },
+              },
+            ],
+            has_more: false,
+            next_page_token: null,
+          }),
+        },
+      },
+      organizationWideAuthInfo(),
+    );
+    try {
+      const result = await client.callTool({
+        name: "list_audit_logs",
+        arguments: query,
+      });
+      expect(toolResultJSON(result)).toEqual({
+        items: [
+          {
+            auth_strategy: "api_key",
+            method: "PATCH",
+            change: {
+              ...destination,
+              action: "update",
+              old: before,
+              new: after,
+            },
+          },
+          {
+            auth_strategy: "kernel_staff",
+            method: "",
+            change: { ...destination, action: "create", new: before },
+          },
+          {
+            auth_strategy: "kernel_staff",
+            method: "",
+            change: { ...destination, action: "delete", old: after },
+          },
+        ],
+        has_more: false,
+        next_page_token: null,
+        note: expect.stringContaining("auth_strategy=kernel_staff"),
+      });
+    } finally {
+      await close();
+    }
+  });
+
   test("serializes array filters and reads cursor headers using the published SDK", async () => {
     const urls: URL[] = [];
     const sdk = new Kernel({

@@ -227,7 +227,7 @@ describe("MCP credential flow", () => {
         "passkeys are not selector-filled",
       );
       expect(JSON.stringify(credentials?.inputSchema)).toContain(
-        "optional empty passkey field can be populated later with register_passkey",
+        "a required passkey needs a value there; a required totp can be left unset for collection.",
       );
       expect(JSON.stringify(credentials?.inputSchema)).toContain(
         '"add_fields"',
@@ -244,6 +244,9 @@ describe("MCP credential flow", () => {
       expect(items?.inputSchema.properties).toHaveProperty("inputs");
       expect(JSON.stringify(items?.inputSchema.properties?.inputs)).toContain(
         "register_passkey",
+      );
+      expect(JSON.stringify(items?.inputSchema.properties?.inputs)).toContain(
+        "collect takes no inputs",
       );
       expect(
         JSON.stringify([credentials?.inputSchema, items?.inputSchema]),
@@ -425,14 +428,14 @@ describe("MCP credential flow", () => {
       expect(created.item.spec.fields[0].label).toBe(
         "Membership Number or Username",
       );
+      const collect = { ...target, action: "invoke", operation: "collect" };
+      const override = await fixture.call("manage_vault_items", {
+        ...collect,
+        inputs: { fields: ["username"] },
+      });
+      expect(override.isError).toBe(true);
       expect(
-        (
-          await fixture.call("manage_vault_items", {
-            ...target,
-            action: "invoke",
-            operation: "collect",
-          })
-        ).isError,
+        (await fixture.call("manage_vault_items", collect)).isError,
       ).toBeUndefined();
       const observed = toolResultJSON(
         await fixture.call("manage_vault_items", {
@@ -461,6 +464,7 @@ describe("MCP credential flow", () => {
         type: "credential",
         spec: { provider: "kernel", ...spec },
       });
+      expect(fixture.requests[4].body).toEqual({ type: "collect" });
       expect(fixture.requests.at(-1)?.body).toEqual({ type: "fill", ...fill });
       expect(fixture.requests[5].path).toContain("wait=60");
     } finally {
@@ -490,6 +494,63 @@ describe("MCP credential flow", () => {
         expected_item_id: "item-1",
         spec: update,
       });
+    } finally {
+      await fixture.close();
+    }
+  });
+
+  test("adds or clears a required TOTP field for private collection", async () => {
+    const field = {
+      name: "otp",
+      type: "totp",
+      required: true,
+      sensitive: true,
+    };
+    const response = {
+      ...pending,
+      version: 3,
+      spec: { ...spec, fields: [...spec.fields, field] },
+      state: {
+        ...pending.state,
+        fields: { ...pending.state.fields, otp: { has_value: false } },
+      },
+    };
+    const updates = [
+      { add_fields: [field] },
+      { fields: { otp: { value: null } } },
+      { fields: { otp: { value: "" } } },
+    ];
+    const fixture = await connectVaultTest(
+      updates.map(() => Response.json(response)),
+    );
+    try {
+      for (const [index, update] of updates.entries()) {
+        const result = toolResultJSON(
+          await fixture.call("manage_vault_credentials", {
+            ...target,
+            action: "update",
+            version: 2,
+            spec: update,
+          }),
+        );
+        expect(fixture.requests[index].method).toBe("PATCH");
+        expect(fixture.requests[index].body).toEqual({
+          type: "credential",
+          version: 2,
+          spec: update,
+        });
+        expect(result.item.state.status).toBe("pending_collection");
+        expect(result.item.state.fields.otp).toEqual({ has_value: false });
+        expect(result.item.action).toEqual(pending.action);
+        expect(result.hints.invocation[0]).toMatchObject({
+          tool: "manage_vault_items",
+          arguments: { action: "invoke", operation: "collect" },
+        });
+        expect(result.guidance.join(" ")).toContain("16-103 base32 characters");
+        expect(result.guidance.join(" ")).toContain(
+          "never ask for passwords, totp seeds, codes, or passkeys in chat",
+        );
+      }
     } finally {
       await fixture.close();
     }

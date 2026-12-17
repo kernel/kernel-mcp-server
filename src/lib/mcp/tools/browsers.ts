@@ -635,7 +635,7 @@ export function registerBrowserCapabilities(
           start_url: z
             .union([z.string().url(), z.literal("")])
             .describe(
-              "(create) url to open when created. (update) url to navigate to after applying changes; omit or pass an empty string to skip navigation. a nonempty url overrides a newly loaded profile's restored tabs. navigation is best-effort and starts after a location update applies.",
+              "(create) url to open after location settings are applied. (update) url to open after applying changes; omit or pass an empty string to skip navigation. a nonempty url overrides a newly loaded profile's restored tabs. navigation is best-effort.",
             )
             .optional(),
           location: z
@@ -644,22 +644,20 @@ export function registerBrowserCapabilities(
                 .string()
                 .min(1)
                 .nullable()
-                .describe(
-                  "session-only iana timezone override. on update, null clears the override and restores the region default.",
-                )
+                .describe("session-only iana timezone override.")
                 .optional(),
               locale: z
                 .string()
                 .min(1)
                 .nullable()
                 .describe(
-                  "session-only canonical bcp 47 locale override. on update, null clears the override and restores the region default.",
+                  "session-only supported canonical bcp 47 locale override.",
                 )
                 .optional(),
             })
             .strict()
             .describe(
-              "(create, update) session-only timezone and locale overrides. on create, omit either field to use the region default; null is update-only. on update, omit a field to leave it unchanged, set a string to override it, or set null to clear it. the api refuses unsupported live location changes before applying other changes; if location application later fails, retry the same update before navigating.",
+              "(create, update) session-only timezone and locale overrides (source override). on create, omitted fields use the managed proxy's configured geography when available (source proxy), otherwise the browser region (source default). on update, omit a field to keep its override, set a string to replace it, or set null to clear it and use the same fallback. null is update-only.",
             )
             .optional(),
           vaults: browserVaultsSchema,
@@ -688,7 +686,7 @@ export function registerBrowserCapabilities(
             })
             .strict()
             .describe(
-              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what a linux browser reports to sites. macos requires an active start-up or enterprise plan (including start-up trials); other plans get insufficient_plan. macos runs headful in us-east only and can fail with platform_unavailable if no capacity is configured. headless=true, memory, gpu, video_memory, profile_id/profile_name, reported browser settings, bandwidth, standby_idle_timeout_seconds, or another region returns unsupported_configuration with unsupported_fields. locale and timezone overrides do not change placement.",
+              "(create) host os; linux is default and may be omitted from responses. the reported browser os override changes only what a linux browser reports to sites. macos requires an active start-up or enterprise plan (including start-up trials); other plans get insufficient_plan. macos runs headful in us-east only and can fail with platform_unavailable if no capacity is configured. headless=true, memory, gpu, video_memory, reported browser settings, bandwidth, standby_idle_timeout_seconds, or another region returns unsupported_configuration with unsupported_fields. locale and timezone overrides do not change placement.",
             )
             .optional(),
           headless: z
@@ -1065,6 +1063,10 @@ export function registerBrowserCapabilities(
         ctx.http.authInfo.token,
         projectForOperation(ctx.http.authInfo, params),
       );
+      const hasProxyUpdate =
+        params.proxy !== undefined ||
+        params.proxy_id !== undefined ||
+        params.disable_default_proxy !== undefined;
 
       try {
         if (params.vaults !== undefined && params.action !== "create") {
@@ -1262,7 +1264,7 @@ export function registerBrowserCapabilities(
               const { timezone, locale } = params.location;
               if (timezone === null || locale === null) {
                 return errorResponse(
-                  "error: null location fields are update-only; omit the field to use the region default on create.",
+                  "error: null location fields are update-only; omit the field on create.",
                 );
               }
               createParams.location = {
@@ -1417,11 +1419,16 @@ export function registerBrowserCapabilities(
             );
             if (!browser)
               return errorResponse("failed to update browser session");
+            const note = [
+              params.bandwidth !== undefined && browserBandwidthNote,
+              hasProxyUpdate &&
+                "if the proxy change affected location, the new location was applied before the proxy binding was saved. traffic switches asynchronously.",
+            ]
+              .filter(Boolean)
+              .join(" ");
             return jsonResponse({
               browser,
-              ...(params.bandwidth !== undefined && {
-                note: browserBandwidthNote,
-              }),
+              ...(note && { note }),
               next_actions: browserSessionNextActions(browser.session_id),
             });
           }
@@ -1604,6 +1611,13 @@ export function registerBrowserCapabilities(
             ? profileLoadErrorNote(error)
             : undefined,
           browserUnsupportedFieldsNote(error),
+          params.action === "update" && error instanceof APIError
+            ? apiErrorCode(error) === "browser_location_unconfirmed"
+              ? 'create a new browser with manage_browsers action "create".'
+              : params.location !== undefined && !hasProxyUpdate
+                ? 'if applying a saved override failed, retry manage_browsers action "update" with session_id and location.'
+                : undefined
+            : undefined,
           params.action === "update" &&
           params.bandwidth !== undefined &&
           error instanceof APIError &&

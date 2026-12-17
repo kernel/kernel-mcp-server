@@ -1,5 +1,10 @@
 import { expect, test } from "bun:test";
-import { connectTestMcp, toolResultJSON } from "@/lib/mcp/mcp-test-fixtures";
+import { APIError } from "@onkernel/sdk";
+import {
+  connectTestMcp,
+  toolResultJSON,
+  toolResultText,
+} from "@/lib/mcp/mcp-test-fixtures";
 import { registerReplayTools } from "@/lib/mcp/tools/replays";
 
 test('manage_replays action "start" accepts 1-60 fps and preserves optional inputs', async () => {
@@ -57,3 +62,39 @@ test('manage_replays action "start" accepts 1-60 fps and preserves optional inpu
     await close();
   }
 });
+
+test.each(["start", "stop"])(
+  "manage_replays surfaces Gone on %s",
+  async (action) => {
+    const gone = async () => {
+      throw APIError.generate(
+        410,
+        { message: "recording is no longer available" },
+        undefined,
+        new Headers(),
+      );
+    };
+    const { client, close } = await connectTestMcp(registerReplayTools, {
+      browsers: { replays: { start: gone, stop: gone } },
+    });
+    try {
+      const result = await client.callTool({
+        name: "manage_replays",
+        arguments: {
+          action,
+          session_id: "brr_test",
+          ...(action === "stop" && { replay_id: "rpl_test" }),
+        },
+      });
+      expect(result.isError).toBe(true);
+      expect(toolResultText(result)).toContain(
+        "recording is no longer available",
+      );
+      expect(toolResultText(result)).toContain(
+        "do not retry with the same ids",
+      );
+    } finally {
+      await close();
+    }
+  },
+);
