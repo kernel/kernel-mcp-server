@@ -369,6 +369,11 @@ describe("manage_proxies", () => {
       expect(tools[0].inputSchema.properties?.page_token).toMatchObject({
         type: "string",
       });
+      expect(tools[0].inputSchema.properties?.offset).toMatchObject({
+        description: expect.stringContaining(
+          "(list) deprecated: use page_token instead.",
+        ),
+      });
 
       const filters = {
         action: "list",

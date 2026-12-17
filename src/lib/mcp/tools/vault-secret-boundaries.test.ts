@@ -101,6 +101,42 @@ describe("vault validation boundary", () => {
     }
   });
 
+  test.each(["create", "update"])(
+    "keeps encrypted credential values out of MCP on %s",
+    async (action) => {
+      const fixture = await connectVaultTest([]);
+      try {
+        const result = await fixture.call("manage_vault_credentials", {
+          action,
+          provider: "kernel",
+          vault: "checkout",
+          key: "login",
+          ...(action === "create"
+            ? {
+                spec: {
+                  fields: [
+                    {
+                      name: "password",
+                      type: "password",
+                      encrypted_value: access,
+                    },
+                  ],
+                },
+              }
+            : {
+                version: 1,
+                spec: { fields: { password: { encrypted_value: access } } },
+              }),
+        });
+        expect(result.isError).toBe(true);
+        expectSecretFree(result);
+        expect(fixture.requests).toHaveLength(0);
+      } finally {
+        await fixture.close();
+      }
+    },
+  );
+
   test("advertises strict credential and token objects", async () => {
     const fixture = await connectVaultTest([]);
     try {
