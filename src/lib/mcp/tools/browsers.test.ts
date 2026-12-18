@@ -1,7 +1,7 @@
 /// <reference types="bun-types" />
 
 import { describe, expect, test } from "bun:test";
-import { APIError } from "@onkernel/sdk";
+import { APIError, Kernel } from "@onkernel/sdk";
 import type { BrowserPageCrashedEvent } from "@onkernel/sdk/resources/browsers/telemetry";
 import {
   connectTestMcp,
@@ -2010,7 +2010,12 @@ describe("manage_browsers standby and bandwidth", () => {
             return browser;
           },
           retrieve: async () => browser,
-          list: async () => ({ getPaginatedItems: () => [browser] }),
+          list: () => ({
+            withResponse: async () => ({
+              data: { getPaginatedItems: () => [browser] },
+              response: new Response(),
+            }),
+          }),
         },
       },
     );
@@ -2163,20 +2168,25 @@ describe("manage_browsers region", () => {
           createCalls.push(params);
           return { session_id: "brr_123" };
         },
-        list: async (params: unknown) => {
-          listCalls.push(params);
-          return {
-            getPaginatedItems: () => [
-              {
-                session_id: "brr_eu",
-                leased_at: "2026-08-08T00:05:00Z",
-                cdp_ws_url: "ws://example.test",
+        list: (params: unknown) => ({
+          withResponse: async () => {
+            listCalls.push(params);
+            return {
+              data: {
+                getPaginatedItems: () => [
+                  {
+                    session_id: "brr_eu",
+                    leased_at: "2026-08-08T00:05:00Z",
+                    cdp_ws_url: "ws://example.test",
+                  },
+                ],
+                has_more: false,
+                next_page_token: null,
               },
-            ],
-            has_more: false,
-            next_offset: null,
-          };
-        },
+              response: new Response(),
+            };
+          },
+        }),
       },
     };
     const { client, close } = await connectTestMcp(
@@ -2201,6 +2211,7 @@ describe("manage_browsers region", () => {
         }),
       );
       expect(listCalls).toEqual([{ region: "eu-west" }]);
+      expect(listed.next_offset).toBeNull();
       expect(listed.items).toEqual([
         {
           session_id: "brr_eu",
@@ -2869,37 +2880,121 @@ describe("manage_browsers id or name", () => {
     }
   });
 
-  test("passes query and tags filters to list", async () => {
-    const listCalls: unknown[] = [];
-    const kernelClient = {
-      browsers: {
-        list: async (params: unknown) => {
-          listCalls.push(params);
-          return {
-            getPaginatedItems: () => [],
-            has_more: false,
-            next_offset: null,
-          };
-        },
+  test("lists one page at a time with both token and legacy offset pagination", async () => {
+    const urls: URL[] = [];
+    const cursor = "opaque/+token=";
+    const sdk = new Kernel({
+      apiKey: "test-only",
+      baseURL: "https://api.example.test",
+      maxRetries: 0,
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        urls.push(url);
+        return Response.json(
+          [{ session_id: "brr_123", cdp_ws_url: "ws://example.test" }],
+          {
+            headers: url.searchParams.has("page_token")
+              ? { "x-has-more": "false" }
+              : url.searchParams.get("offset") === "20"
+                ? { "x-has-more": "false", "x-next-offset": "0" }
+                : {
+                    "x-has-more": "true",
+                    "x-next-offset": "20",
+                    "x-next-page-token": cursor,
+                  },
+          },
+        );
       },
-    };
+    });
     const { client, close } = await connectTestMcp(
       registerBrowserCapabilities,
-      kernelClient,
+      sdk,
     );
+    const call = (args: Record<string, unknown>) =>
+      client.callTool({ name: "manage_browsers", arguments: args });
 
     try {
-      await client.callTool({
-        name: "manage_browsers",
-        arguments: {
-          action: "list",
-          query: "checkout",
-          tags: { team: "payments" },
+      const { tools } = await client.listTools();
+      expect(tools[0].inputSchema.properties).toMatchObject({
+        page_token: {
+          type: "string",
+          minLength: 1,
+          description: expect.stringContaining("(list) next_page_token"),
+        },
+        offset: {
+          type: "integer",
+          minimum: 0,
+          description: expect.stringContaining("(list) deprecated"),
         },
       });
-      expect(listCalls).toEqual([
-        { query: "checkout", tags: { team: "payments" } },
-      ]);
+      const filters = {
+        action: "list",
+        query: "checkout",
+        tags: { team: "payments" },
+        region: "eu-west",
+        status: "all",
+        limit: 20,
+        offset: 0,
+      };
+      const responseBase = {
+        items: [{ session_id: "brr_123" }],
+        note: 'use action "get" with session_id for full browser details.',
+      };
+      const first = toolResultJSON(await call(filters));
+      expect(first).toEqual({
+        ...responseBase,
+        has_more: true,
+        next_offset: 20,
+        next_page_token: cursor,
+        note: `for the next page, call manage_browsers action "list" with page_token and the same filters and limit. ${responseBase.note}`,
+      });
+      expect(urls).toHaveLength(1);
+      expect(urls[0].pathname).toBe("/browsers");
+      const firstQuery = {
+        query: "checkout",
+        "tags[team]": "payments",
+        region: "eu-west",
+        status: "all",
+        limit: "20",
+        offset: "0",
+      };
+      expect(Object.fromEntries(urls[0].searchParams)).toEqual(firstQuery);
+
+      expect(
+        toolResultJSON(
+          await call({ ...filters, page_token: first.next_page_token }),
+        ),
+      ).toEqual({
+        ...responseBase,
+        has_more: false,
+        next_page_token: null,
+      });
+      expect(Object.fromEntries(urls[1].searchParams)).toEqual({
+        ...firstQuery,
+        page_token: cursor,
+      });
+
+      expect(
+        toolResultJSON(await call({ ...filters, offset: first.next_offset })),
+      ).toEqual({
+        ...responseBase,
+        has_more: false,
+        next_offset: 0,
+        next_page_token: null,
+      });
+      expect(Object.fromEntries(urls[2].searchParams)).toEqual({
+        ...firstQuery,
+        offset: "20",
+      });
+
+      for (const args of [
+        { action: "list", page_token: "" },
+        { action: "get", session_id: "brr_123", page_token: cursor },
+        { action: "get_telemetry", session_id: "brr_123", page_token: cursor },
+      ]) {
+        expect((await call(args)).isError).toBe(true);
+      }
+      expect(urls).toHaveLength(3);
     } finally {
       await close();
     }
@@ -2917,22 +3012,29 @@ describe("manage_browsers id or name", () => {
         registerBrowserCapabilities,
         {
           browsers: {
-            list: async (params: unknown) => {
-              calls.push(params);
-              const headers = new Headers();
-              if (header !== null) headers.set("Retry-After", header);
-              throw new APIError(
-                429,
-                { code: "rate_limited" },
-                "rate limited",
-                headers,
-              );
-            },
+            list: (params: unknown) => ({
+              withResponse: async () => {
+                calls.push(params);
+                const headers = new Headers();
+                if (header !== null) headers.set("Retry-After", header);
+                throw new APIError(
+                  429,
+                  { code: "rate_limited" },
+                  "rate limited",
+                  headers,
+                );
+              },
+            }),
           },
         },
       );
       try {
-        const filters = { status: "active", query: "checkout", offset: 0 };
+        const filters = {
+          status: "active",
+          query: "checkout",
+          offset: 0,
+          page_token: "cursor",
+        };
         const result = await client.callTool({
           name: "manage_browsers",
           arguments: { action: "list", ...filters },
@@ -3018,18 +3120,30 @@ describe("manage_browsers next actions", () => {
 });
 
 describe("browser resources", () => {
-  test("uses injected dependencies", async () => {
-    const kernelClient = {
-      browsers: {
-        list: async function* () {
-          yield { session_id: "brr_123" };
-        },
-        retrieve: async (sessionId: string) => ({ session_id: sessionId }),
+  test("uses injected dependencies and follows SDK page tokens for the collection", async () => {
+    const urls: URL[] = [];
+    const sdk = new Kernel({
+      apiKey: "test-only",
+      baseURL: "https://api.example.test",
+      maxRetries: 0,
+      fetch: async (input) => {
+        const url = new URL(String(input));
+        urls.push(url);
+        if (url.pathname === "/browsers/brr_123") {
+          return Response.json({ session_id: "brr_123" });
+        }
+        return url.searchParams.has("page_token")
+          ? Response.json([{ session_id: "brr_456" }], {
+              headers: { "x-has-more": "false" },
+            })
+          : Response.json([{ session_id: "brr_123" }], {
+              headers: { "x-has-more": "true", "x-next-page-token": "tok" },
+            });
       },
-    };
+    });
     const { client, close } = await connectTestMcp(
       registerBrowserCapabilities,
-      kernelClient,
+      sdk,
     );
 
     try {
@@ -3042,10 +3156,16 @@ describe("browser resources", () => {
 
       expect(JSON.parse(collection.contents[0].text)).toEqual([
         { session_id: "brr_123" },
+        { session_id: "brr_456" },
       ]);
       expect(JSON.parse(item.contents[0].text)).toEqual({
         session_id: "brr_123",
       });
+      expect(urls.map(({ pathname, search }) => pathname + search)).toEqual([
+        "/browsers",
+        "/browsers?page_token=tok",
+        "/browsers/brr_123",
+      ]);
     } finally {
       await close();
     }

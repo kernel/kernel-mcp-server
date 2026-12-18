@@ -178,7 +178,7 @@ export function registerProxyTools(
           .describe("(list, list_reserved_ips) page size, 1-1000; default 20.")
           .optional(),
         offset: paginationParams.offset.describe(
-          "(list, list_reserved_ips) skip this many results (default 0). for list, prefer page_token; offset is ignored when page_token is set.",
+          "(list, list_reserved_ips) skip this many results (default 0). (list) deprecated: use page_token instead. offset is ignored when page_token is set.",
         ),
         page_token: z
           .string()

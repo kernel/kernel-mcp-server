@@ -22,8 +22,8 @@ import {
 import {
   apiErrorCode,
   errorResponse,
+  itemsJsonResponse,
   jsonResponse,
-  paginatedJsonResponse,
   textResponse,
   throwToolError,
 } from "@/lib/mcp/responses";
@@ -955,8 +955,13 @@ export function registerBrowserCapabilities(
             "(list, get_telemetry) max results per page (1-100). get_telemetry defaults to 100; the list default is set by the api.",
           ),
           offset: paginationParams.offset.describe(
-            "(list) numeric pagination offset. (get_telemetry) opaque cursor: pass next_offset from the previous response and preserve categories, until, and order. do not derive it from event seq values.",
+            "(list) deprecated: use page_token instead. skips this many results (default 0); ignored when page_token is set. (get_telemetry) opaque cursor: pass next_offset from the previous response and preserve categories, until, and order. do not derive it from event seq values.",
           ),
+          page_token: z
+            .string()
+            .min(1)
+            .describe("(list) next_page_token from the previous page.")
+            .optional(),
           categories: z
             .array(z.enum(telemetryEventCategories))
             .min(1)
@@ -1101,6 +1106,9 @@ export function registerBrowserCapabilities(
         }
         if (params.action !== "get" && params.include_cost !== undefined) {
           return errorResponse("error: include_cost applies only to get.");
+        }
+        if (params.action !== "list" && params.page_token !== undefined) {
+          return errorResponse("error: page_token is list-only.");
         }
         if (params.action !== "create" && params.invocation_id !== undefined) {
           return errorResponse("error: invocation_id is creation-only.");
@@ -1433,17 +1441,34 @@ export function registerBrowserCapabilities(
             });
           }
           case "list": {
-            const page = await client.browsers.list({
-              ...(params.status && { status: params.status }),
-              ...(params.region && { region: params.region }),
-              ...(params.query && { query: params.query }),
-              ...(params.tags !== undefined && { tags: params.tags }),
-              ...(params.limit !== undefined && { limit: params.limit }),
-              ...(params.offset !== undefined && { offset: params.offset }),
-            });
-            return paginatedJsonResponse(page, {
+            const { data: page, response } = await client.browsers
+              .list({
+                ...(params.status && { status: params.status }),
+                ...(params.region && { region: params.region }),
+                ...(params.query && { query: params.query }),
+                ...(params.tags !== undefined && { tags: params.tags }),
+                ...(params.limit !== undefined && { limit: params.limit }),
+                ...(params.offset !== undefined && { offset: params.offset }),
+                ...(params.page_token !== undefined && {
+                  page_token: params.page_token,
+                }),
+              })
+              .withResponse();
+            const nextOffset = response.headers.get("x-next-offset");
+            const detailsNote =
+              'use action "get" with session_id for full browser details.';
+            return itemsJsonResponse(page.getPaginatedItems(), {
+              has_more: page.has_more,
+              ...(params.page_token === undefined && {
+                next_offset:
+                  nextOffset === null ? null : Number.parseInt(nextOffset, 10),
+              }),
+              next_page_token: page.next_page_token,
               mapItem: ({ cdp_ws_url: _cdpWsUrl, ...browser }) => browser,
-              note: 'use action "get" with session_id for full browser details.',
+              note:
+                page.next_page_token && page.has_more !== false
+                  ? `for the next page, call manage_browsers action "list" with page_token and the same filters and limit. ${detailsNote}`
+                  : detailsNote,
             });
           }
           case "get": {
