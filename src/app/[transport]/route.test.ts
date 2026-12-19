@@ -879,7 +879,10 @@ describe("connection scope failures through the handler", () => {
 });
 
 describe("capability routing", () => {
-  function installKernelResponses(entitlements: (token: string) => Response) {
+  function installKernelResponses(
+    entitlements: (token: string) => Response,
+    vaultsAvailable?: (token: string) => boolean,
+  ) {
     const paths: string[] = [];
     defaultMcpDependencies.createKernelClient = (token) =>
       new Kernel({
@@ -899,6 +902,7 @@ describe("capability routing", () => {
               principal: { type: "api_key", id: "key_test" },
               organization: { id: token === "sk_allowed" ? "org_a" : "org_b" },
               authorization: {
+                vaults_available: vaultsAvailable?.(token),
                 credential_scope: { project_id: null },
                 effective_scope: { project_id: null },
               },
@@ -932,6 +936,31 @@ describe("capability routing", () => {
     const event = text.split("\n").find((line) => line.startsWith("data: "));
     return JSON.parse(event ? event.slice(6) : text);
   }
+
+  test("uses credential vault access for discovery and calls independently of organization read", async () => {
+    const paths = installKernelResponses(
+      (token) =>
+        token === "sk_vault"
+          ? Response.json({}, { status: 403 })
+          : Response.json({ features: { vaults: { enabled: true } } }),
+      (token) => token === "sk_vault",
+    );
+    const vaultTools = async (token: string) => {
+      const listed = await call("tools/list", token);
+      return listed.result.tools.filter((tool: { name: string }) =>
+        tool.name.startsWith("manage_vault"),
+      );
+    };
+    expect(await vaultTools("sk_vault")).toHaveLength(7);
+    expect(await vaultTools("sk_org_read")).toHaveLength(0);
+    paths.length = 0;
+    const result = await call("tools/call", "sk_vault", {
+      name: "manage_vaults",
+      arguments: { action: "list" },
+    });
+    expect(result.result.isError).not.toBe(true);
+    expect(paths).toEqual(["/auth/context", "/vaults"]);
+  });
 
   test("caches entitlement-gated tools per credential and MCP connection", async () => {
     let enabled = true;
