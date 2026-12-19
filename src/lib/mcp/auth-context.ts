@@ -1,5 +1,5 @@
 import { APIConnectionError, APIUserAbortError } from "@onkernel/sdk";
-import type { AuthContext } from "@onkernel/sdk/resources/auth/context";
+import type { AuthContext as SdkAuthContext } from "@onkernel/sdk/resources/auth/context";
 import { createHash } from "crypto";
 import { z } from "zod";
 import {
@@ -24,7 +24,7 @@ const effectivePolicySchema = z.object({
   ),
 });
 
-const authContextSchema: z.ZodType<AuthContext> = z.object({
+const authContextSchema = z.object({
   authentication: z.object({
     method: z.enum(["api_key", "jwt"]),
     source: z.enum(["api_key", "oauth", "dashboard", "vercel"]),
@@ -41,6 +41,7 @@ const authContextSchema: z.ZodType<AuthContext> = z.object({
     credential_scope: z.object({ project_id: z.string().nullable() }),
     effective_scope: z.object({ project_id: z.string().nullable() }),
     effective_policy: effectivePolicySchema.optional(),
+    vaults_available: z.boolean().optional(),
   }),
   workload_identity: z
     .object({
@@ -49,7 +50,9 @@ const authContextSchema: z.ZodType<AuthContext> = z.object({
       external_subject_digest: z.string().min(1),
     })
     .optional(),
-});
+}) satisfies z.ZodType<SdkAuthContext>;
+
+type AuthContext = z.infer<typeof authContextSchema>;
 
 export type ConnectionScope =
   | {
