@@ -13,7 +13,7 @@ import { Col } from "@/components/col";
 import { Row } from "@/components/row";
 import { LoadingState } from "@/components/spinner/loading-state";
 import { KernelWordmark } from "@/components/icons";
-import { buildSelectOrgRedirectUrl } from "./oauth-params";
+import { buildSelectOrgRedirectUrl, redirectDestination } from "./oauth-params";
 import {
   primaryActionLabel,
   type SelectionScope,
@@ -50,6 +50,7 @@ function SelectOrgContent(): React.ReactElement {
   const scrollContainerRef = useRef<HTMLDivElement>(null);
   const projectRequestRef = useRef(0);
   const lastLoadedProjectQueryRef = useRef<string | null>(null);
+  const destination = redirectDestination(searchParams.get("redirect_uri"));
   const supportsProjectScope =
     searchParams.get("code_challenge_method") === "S256" &&
     Boolean(searchParams.get("code_challenge"));
@@ -323,7 +324,9 @@ function SelectOrgContent(): React.ReactElement {
           {stage === "scope" && (
             <p className="text-muted-foreground text-xs text-center">
               the app you approve on the next screen can act as you within this
-              access, including browsers, profiles, saved logins and 2FA codes.
+              access: use browsers, profiles, saved logins and 2FA codes, and
+              create api keys.
+              {destination && ` after approval you are sent to ${destination}.`}
             </p>
           )}
         </Col>

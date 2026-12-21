@@ -1,5 +1,5 @@
 import { describe, expect, test } from "bun:test";
-import { buildSelectOrgRedirectUrl } from "./oauth-params";
+import { buildSelectOrgRedirectUrl, redirectDestination } from "./oauth-params";
 
 describe("select organization OAuth parameters", () => {
   test("preserves client, redirect, state, and PKCE parameters when switching accounts", () => {
@@ -24,5 +24,22 @@ describe("select organization OAuth parameters", () => {
     );
     expect(redirect.searchParams.get("code_challenge")).toBe("challenge_1");
     expect(redirect.searchParams.get("code_challenge_method")).toBe("S256");
+  });
+
+  test("names where the user is sent after approval", () => {
+    expect(redirectDestination("https://client.example.test/cb?x=1")).toBe(
+      "client.example.test",
+    );
+    expect(redirectDestination("http://localhost:8971/cb")).toBe(
+      "an app on this computer",
+    );
+    expect(redirectDestination("http://127.0.0.1:8971/cb")).toBe(
+      "an app on this computer",
+    );
+    expect(redirectDestination("cursor://oauth/callback")).toBe(
+      "an app on this device",
+    );
+    expect(redirectDestination("not a url")).toBeNull();
+    expect(redirectDestination(null)).toBeNull();
   });
 });
