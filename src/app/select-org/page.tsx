@@ -7,7 +7,7 @@ import {
   useOrganizationList,
   useUser,
 } from "@clerk/nextjs";
-import { useSearchParams, useRouter } from "next/navigation";
+import { useSearchParams } from "next/navigation";
 import { useState, Suspense, useCallback, useEffect, useRef } from "react";
 import { Col } from "@/components/col";
 import { Row } from "@/components/row";
@@ -32,7 +32,6 @@ function SelectOrgContent(): React.ReactElement {
   const { orgId } = useAuth();
   const { user } = useUser();
   const searchParams = useSearchParams();
-  const router = useRouter();
   const [stage, setStage] = useState<SelectionStage>("organization");
   const [isSelecting, setIsSelecting] = useState(false);
   const [selectedOrgId, setSelectedOrgId] = useState<string | null>(
@@ -202,30 +201,38 @@ function SelectOrgContent(): React.ReactElement {
     setIsSelecting(false);
   };
 
-  const handleAuthorize = (): void => {
+  const handleAuthorize = async (): Promise<void> => {
     if (!selectedOrgId || !selectedScope || isSelecting) return;
     setIsSelecting(true);
+    setSelectionError(null);
 
-    const authorizeUrl = new URL("/authorize", window.location.origin);
     const params = new URLSearchParams(searchParams.toString());
     params.delete("org_created");
-    params.delete("org_id");
-    params.delete("access_scope");
-    params.delete("project_id");
-    params.forEach((value, key) => authorizeUrl.searchParams.set(key, value));
-    authorizeUrl.searchParams.set("org_id", selectedOrgId);
+    const projectId = selectedScope.startsWith("project:")
+      ? selectedScope.slice("project:".length)
+      : undefined;
 
-    if (selectedScope.startsWith("project:")) {
-      authorizeUrl.searchParams.set("access_scope", "project");
-      authorizeUrl.searchParams.set(
-        "project_id",
-        selectedScope.slice("project:".length),
-      );
-    } else {
-      authorizeUrl.searchParams.set("access_scope", "organization");
+    try {
+      const response = await fetch("/select-org/authorize", {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({
+          query: params.toString(),
+          org_id: selectedOrgId,
+          access_scope: projectId ? "project" : "organization",
+          ...(projectId ? { project_id: projectId } : {}),
+        }),
+      });
+      const body = (await response.json()) as { redirect_url?: string };
+      if (!response.ok || !body.redirect_url) {
+        throw new Error("authorization was not accepted");
+      }
+      window.location.assign(body.redirect_url);
+    } catch (error) {
+      console.error("Failed to authorize:", error);
+      setSelectionError("authorization failed. please try again.");
+      setIsSelecting(false);
     }
-
-    router.push(authorizeUrl.toString());
   };
 
   if (!isLoaded || userMemberships?.isLoading) {
@@ -313,6 +320,12 @@ function SelectOrgContent(): React.ReactElement {
               ? "select an organization."
               : `choose access for ${selectedOrg?.name || "this organization"}.`}
           </p>
+          {stage === "scope" && (
+            <p className="text-muted-foreground text-xs text-center">
+              the app you approve on the next screen can act as you within this
+              access, including browsers, profiles, saved logins and 2FA codes.
+            </p>
+          )}
         </Col>
 
         {stage === "organization" ? (

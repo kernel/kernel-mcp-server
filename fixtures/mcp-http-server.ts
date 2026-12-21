@@ -64,7 +64,9 @@ const authMetadata = await import(
   "../src/app/.well-known/oauth-authorization-server/route"
 );
 const { registerRequest } = await import("../src/app/register/route");
-const { authorizeRequest } = await import("../src/app/authorize/route");
+const { authorizeSelectionRequest } = await import(
+  "../src/app/authorize/route"
+);
 const { tokenRequest } = await import("../src/app/token/route");
 
 const authorizeDependencies: AuthorizeDependencies = {
@@ -226,15 +228,24 @@ const server = Bun.serve({
         });
       case "/authorize": {
         // Simulate the user selecting a project and approving Clerk's hosted UI.
-        url.searchParams.set("org_id", "org_test");
-        url.searchParams.set("access_scope", "project");
-        url.searchParams.set("project_id", "project_test");
-        const response = await authorizeRequest(
-          new next.NextRequest(url),
+        const response = await authorizeSelectionRequest(
+          new next.NextRequest(new URL("/select-org/authorize", url), {
+            method: "POST",
+            headers: { "content-type": "application/json" },
+            body: JSON.stringify({
+              query: url.searchParams.toString(),
+              org_id: "org_test",
+              access_scope: "project",
+              project_id: "project_test",
+            }),
+          }),
           authorizeDependencies,
         );
-        if (response.status !== 307) return response;
-        const upstream = new URL(response.headers.get("location")!);
+        if (response.status !== 200) return response;
+        const { redirect_url } = (await response.json()) as {
+          redirect_url: string;
+        };
+        const upstream = new URL(redirect_url);
         const clientId = upstream.searchParams.get("client_id")!;
         const redirectUri = upstream.searchParams.get("redirect_uri")!;
         if (!clients.get(clientId)?.includes(redirectUri))
