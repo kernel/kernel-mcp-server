@@ -1,8 +1,9 @@
 import { NextRequest } from "next/server";
+import { dpopResource } from "@/lib/native-oauth";
 import { oauthResourceMetadata } from "@/lib/oauth-discovery";
 
 const handler = async (request: NextRequest) => {
-  return Response.json(oauthResourceMetadata(request), {
+  return Response.json(oauthResourceMetadata(request, dpopResource()), {
     headers: {
       "Cache-Control": "no-store",
       "Access-Control-Allow-Origin": "*",

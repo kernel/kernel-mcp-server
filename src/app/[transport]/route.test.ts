@@ -7,6 +7,9 @@ import {
   spyOn,
   test,
 } from "bun:test";
+import { randomBytes } from "node:crypto";
+import { dpopClient } from "@/lib/dpop.test-fixtures";
+import { GET as getResourceMetadata } from "@/app/.well-known/oauth-protected-resource/mcp/route";
 import { decodeJwt } from "jose";
 import { resetNativeOAuthForTests } from "@/lib/native-oauth";
 import {
@@ -91,7 +94,9 @@ mock.module("@/lib/mcp-apps-request", () => ({
 }));
 
 const originalCreateKernelClient = defaultMcpDependencies.createKernelClient;
-const { GET, POST, connectionScopeFailureResponse } = await import("./route");
+const { GET, POST, OPTIONS, connectionScopeFailureResponse } = await import(
+  "./route"
+);
 
 function initializeRequest(token = "sk_opaque_key", path = "/sse") {
   return new Request(`https://mcp.example.test${path}`, {
@@ -139,7 +144,7 @@ afterEach(() => {
 const nativeEnvKeys = Object.keys((await nativeIssuer()).env());
 
 describe("native OAuth credentials", () => {
-  const envKeys = nativeEnvKeys;
+  const envKeys = [...nativeEnvKeys, "DPOP_NONCE_SECRET"];
   const savedEnv = Object.fromEntries(
     envKeys.map((key) => [key, process.env[key]]),
   );
@@ -152,6 +157,7 @@ describe("native OAuth credentials", () => {
 
   beforeEach(async () => {
     issuer = await nativeIssuer();
+    delete process.env.DPOP_NONCE_SECRET;
     Object.assign(process.env, issuer.env());
     resetNativeOAuthForTests(memoryExchangeStore().store);
     kernelTokens = [];
@@ -227,6 +233,281 @@ describe("native OAuth credentials", () => {
       body: JSON.stringify({ jsonrpc: "2.0", id: 1, method, params }),
     });
   }
+
+  describe("DPoP", () => {
+    const metadataUrl =
+      "https://mcp.example.test/.well-known/oauth-protected-resource/mcp";
+    let client: Awaited<ReturnType<typeof dpopClient>>;
+    let token: string;
+    let cache: ReturnType<typeof memoryExchangeStore>;
+    const accepted = new Set<string>();
+    const claim = mock(async (resource: string, jkt: string, jti: string) => {
+      const id = JSON.stringify([resource, jkt, jti]);
+      if (accepted.has(id)) return false;
+      accepted.add(id);
+      return true;
+    });
+
+    beforeEach(async () => {
+      process.env.DPOP_NONCE_SECRET = randomBytes(32).toString("base64");
+      client = await dpopClient();
+      accepted.clear();
+      claim.mockClear();
+      cache = memoryExchangeStore();
+      resetNativeOAuthForTests(cache.store, claim);
+      token = await issuer.parent({ cnf: { jkt: client.jkt } });
+    });
+
+    function send(proof?: string, accessToken = token) {
+      return POST(
+        mcpRequest(accessToken, "ping", undefined, {
+          Authorization: `DPoP ${accessToken}`,
+          ...(proof ? { DPoP: proof } : {}),
+        }),
+      );
+    }
+
+    async function challenge() {
+      const response = await send(await client.sign(token));
+      expect(response.status).toBe(401);
+      const header = response.headers.get("WWW-Authenticate");
+      expect(header).toStartWith("DPoP ");
+      expect(header).toContain('algs="ES256"');
+      expect(header).toContain('error="use_dpop_nonce"');
+      expect(header).toContain(`resource_metadata="${metadataUrl}"`);
+      expect(response.headers.get("Cache-Control")).toBe("no-store");
+      expect(response.headers.get("Access-Control-Expose-Headers")).toContain(
+        "DPoP-Nonce",
+      );
+      const nonce = response.headers.get("DPoP-Nonce");
+      if (!nonce) throw new Error("Expected a nonce challenge");
+      return nonce;
+    }
+
+    test("advertises optional ES256 in discovery, challenges and CORS", async () => {
+      const metadata = await (
+        await getResourceMetadata(
+          new nextServer.NextRequest(
+            "http://internal:3002/.well-known/oauth-protected-resource/mcp",
+          ),
+        )
+      ).json();
+      expect(metadata).toMatchObject({
+        resource: issuer.config.audience,
+        authorization_servers: [issuer.config.issuer],
+        authorization_endpoint: `${issuer.config.issuer}/authorize`,
+        token_endpoint: `${issuer.config.issuer}/token`,
+        registration_endpoint: `${issuer.config.issuer}/register`,
+        dpop_signing_alg_values_supported: ["ES256"],
+      });
+      expect(metadata.dpop_bound_access_tokens_required).toBe(false);
+      const preflight = await OPTIONS(
+        new nextServer.NextRequest(issuer.config.audience),
+      );
+      expect(preflight.headers.get("Access-Control-Allow-Headers")).toContain(
+        "DPoP",
+      );
+      const response = await GET(
+        new nextServer.NextRequest(issuer.config.audience),
+      );
+      const header = response.headers.get("WWW-Authenticate")!;
+      expect(response.status).toBe(401);
+      expect(header).toStartWith("Bearer ");
+      expect(header).toContain(", DPoP ");
+      expect(header).toContain('algs="ES256"');
+      expect(header).not.toContain("error=");
+      expect(header.split(`resource_metadata="${metadataUrl}"`)).toHaveLength(
+        3,
+      );
+    });
+
+    test("checks GET proofs against the trusted URI behind a proxy", async () => {
+      const get = (proof: string) =>
+        GET(
+          new nextServer.NextRequest("http://localhost:3002/mcp?stream=1", {
+            headers: {
+              Host: "untrusted.example.test",
+              "X-Forwarded-Host": "untrusted.example.test",
+              Authorization: `dpop ${token}`,
+              DPoP: proof,
+            },
+          }),
+        );
+      const response = await get(await client.sign(token, { htm: "GET" }));
+      expect(response.status).toBe(401);
+      expect(response.headers.get("WWW-Authenticate")).toContain(
+        `resource_metadata="${metadataUrl}"`,
+      );
+      expect(response.headers.has("DPoP-Nonce")).toBe(true);
+      const wrongMethod = await get(await client.sign(token));
+      expect(wrongMethod.status).toBe(401);
+      expect((await wrongMethod.json()).error).toBe("invalid_dpop_proof");
+      expect(issuer.requests).toHaveLength(0);
+    });
+
+    test("explains clock skew without changing the RFC error code", async () => {
+      const iat = Math.floor(Date.now() / 1000) - 90;
+      const response = await send(await client.sign(token, { iat }));
+      expect(response.status).toBe(401);
+      const header = response.headers.get("WWW-Authenticate");
+      expect(header).toContain('error="invalid_dpop_proof"');
+      expect(header).toContain("iat");
+      expect(claim).not.toHaveBeenCalled();
+    });
+
+    test("checks proofs and claims each jti before using a cached exchange", async () => {
+      const nonce = await challenge();
+      expect(issuer.requests).toHaveLength(0);
+      expect(claim).not.toHaveBeenCalled();
+      const jti = crypto.randomUUID();
+      const proof = await client.sign(token, { nonce, jti });
+      const first = await send(proof);
+      expect(first.status).toBe(200);
+      expect(claim).toHaveBeenCalledWith(
+        issuer.config.audience,
+        client.jkt,
+        jti,
+      );
+      const renewed = first.headers.get("DPoP-Nonce");
+      expect(renewed).toBeTruthy();
+      expect(renewed).not.toBe(nonce);
+      expect(first.headers.get("Cache-Control")).toBe("no-store, no-transform");
+      expect(first.headers.get("Access-Control-Expose-Headers")).toContain(
+        "DPoP-Nonce",
+      );
+      await first.text();
+
+      resetNativeOAuthForTests(cache.store, claim);
+      const reads = spyOn(cache.store, "get");
+      for (const invalid of [
+        undefined,
+        proof,
+        `${proof}, ${proof}`,
+        await client.sign(token, { nonce: renewed, jti }),
+        await client.sign("other-token", { nonce }),
+      ]) {
+        const response = await send(invalid);
+        expect(response.status).toBe(401);
+        expect(response.headers.get("WWW-Authenticate")).toContain(
+          'error="invalid_dpop_proof"',
+        );
+        expect(response.headers.has("DPoP-Nonce")).toBe(false);
+      }
+      expect(reads).not.toHaveBeenCalled();
+      expect(kernelPaths).toEqual(["/auth/context"]);
+      const second = await send(await client.sign(token, { nonce: renewed }));
+      expect(second.status).toBe(200);
+      await second.text();
+      expect(reads).toHaveBeenCalledTimes(1);
+      expect(issuer.requests).toHaveLength(1);
+      expect(new Headers(issuer.requests[0].init.headers).has("DPoP")).toBe(
+        false,
+      );
+      expect(kernelPaths).toEqual(["/auth/context", "/auth/context"]);
+      expect(new Set(kernelTokens).size).toBe(1);
+      expect(decodeJwt(kernelTokens[0]).cnf).toBeUndefined();
+      expect(decodeJwt(kernelTokens[0]).aud).toEqual([
+        issuer.config.apiAudience,
+      ]);
+    });
+
+    test("admits one concurrent use and fails closed on replay store errors", async () => {
+      const nonce = await challenge();
+      const proof = await client.sign(token, { nonce });
+      const responses = await Promise.all([send(proof), send(proof)]);
+      expect(responses.map((r) => r.status).sort()).toEqual([200, 401]);
+      await Promise.all(responses.map((r) => r.text()));
+      const reads = spyOn(cache.store, "get");
+      resetNativeOAuthForTests(cache.store, async () => {
+        throw new Error("redis down");
+      });
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const failed = await send(await client.sign(token, { nonce }));
+        expect(failed.status).toBe(503);
+        expect(failed.headers.get("Retry-After")).toBe("1");
+        expect(await failed.text()).not.toContain("redis down");
+        expect(warn).toHaveBeenCalledWith(
+          "DPoP replay store unavailable: redis down",
+        );
+      } finally {
+        warn.mockRestore();
+      }
+      expect(reads).not.toHaveBeenCalled();
+      expect(issuer.requests).toHaveLength(1);
+      expect(kernelPaths).toEqual(["/auth/context"]);
+    });
+
+    test("rejects scheme mismatches, never falling back to bearer or API keys", async () => {
+      const proof = await client.sign(token);
+      const unbound = await issuer.parent();
+      const apiBound = await issuer.parent({
+        aud: [issuer.config.apiAudience],
+        cnf: { jkt: client.jkt },
+      });
+      for (const response of [
+        await POST(mcpRequest(token)),
+        await POST(mcpRequest(token, "ping", undefined, { DPoP: proof })),
+        await POST(mcpRequest(apiBound)),
+        await POST(mcpRequest(await issuer.parent({ cnf: {} }))),
+        await send(proof, unbound),
+        await send(proof, "sk_opaque_key"),
+      ]) {
+        expect(response.status).toBe(401);
+        expect(response.headers.get("WWW-Authenticate")).toContain(
+          'error="invalid_token"',
+        );
+      }
+      expect(issuer.requests).toHaveLength(0);
+      expect(kernelTokens).toHaveLength(0);
+      for (const credential of [unbound, "sk_opaque_key"]) {
+        const response = await POST(mcpRequest(credential, "ping"));
+        expect(response.status).toBe(200);
+        expect(response.headers.has("DPoP-Nonce")).toBe(false);
+        await response.text();
+      }
+      expect(claim).not.toHaveBeenCalled();
+    });
+
+    test("does not advertise or accept bound tokens without a nonce secret", async () => {
+      delete process.env.DPOP_NONCE_SECRET;
+      resetNativeOAuthForTests(cache.store, claim);
+      const metadata = await (
+        await getResourceMetadata(new nextServer.NextRequest(metadataUrl))
+      ).json();
+      expect(metadata.authorization_servers).toEqual([issuer.config.origin]);
+      expect(metadata.dpop_signing_alg_values_supported).toBeUndefined();
+      for (const response of [
+        await send(await client.sign(token)),
+        await POST(mcpRequest(token)),
+      ]) {
+        expect(response.status).toBe(401);
+        expect(response.headers.get("WWW-Authenticate")).not.toContain("DPoP");
+      }
+      expect(issuer.requests).toHaveLength(0);
+    });
+
+    test("repeats the scope and metadata on the DPoP step-up challenge", async () => {
+      const nonce = await challenge();
+      failingAuthContext({
+        status: 403,
+        headers: new Headers({
+          "WWW-Authenticate":
+            'Bearer error="insufficient_scope", scope="browsers:use"',
+        }),
+      });
+      const response = await send(await client.sign(token, { nonce }));
+      expect(response.status).toBe(403);
+      const header = response.headers.get("WWW-Authenticate")!;
+      expect(header).toStartWith("Bearer ");
+      expect(header).toContain(", DPoP ");
+      for (const challenge of header.split(", DPoP ")) {
+        expect(challenge).toContain('error="insufficient_scope"');
+        expect(challenge).toContain('scope="browsers:use"');
+        expect(challenge).toContain(`resource_metadata="${metadataUrl}"`);
+      }
+    });
+  });
 
   // Each refresh yields a new MCP token, so every exchanged token differs.
   const refreshed = () => issuer.parent();

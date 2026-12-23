@@ -1,9 +1,11 @@
+import { DPOP_ALG } from "@/lib/dpop";
+
 const MCP_ORIGIN = "https://mcp.onkernel.com";
 const DEV_MCP_ORIGIN = "https://mcp.dev.onkernel.com";
 
 // Each public MCP origin trusts exactly one Kernel authorization server and
 // forwards to exactly one Kernel API. Other origins (local, preview) keep
-// their own origin as authorization server.
+// their own origin unless native DPoP is configured.
 const KERNEL_DEPLOYMENTS: Record<
   string,
   { authorizationServer: string; api: string }
@@ -45,19 +47,30 @@ export function kernelDeployment(
   return KERNEL_DEPLOYMENTS[origin];
 }
 
-export function oauthResourceMetadataUrl(request: Request): string {
-  return `${oauthRequestOrigin(request)}${OAUTH_RESOURCE_METADATA_PATH}`;
+// For DPoP, use the same configured public origin as proof verification.
+export function oauthResourceMetadataUrl(
+  request?: Request,
+  dpop = false,
+): string {
+  const origin =
+    request && !dpop ? oauthRequestOrigin(request) : mcpServerOrigin();
+  return `${origin}${OAUTH_RESOURCE_METADATA_PATH}`;
 }
 
 export function oauthResourceMetadata(
   request: Request,
+  dpop?: { resource: string; issuer: string },
 ): Record<string, unknown> {
   const origin = oauthRequestOrigin(request);
   const authorizationServer =
-    kernelDeployment(origin)?.authorizationServer ?? origin;
+    dpop?.issuer ?? kernelDeployment(origin)?.authorizationServer ?? origin;
 
   return {
-    resource: `${origin}/mcp`,
+    resource: dpop?.resource ?? `${origin}/mcp`,
+    ...(dpop && {
+      dpop_signing_alg_values_supported: [DPOP_ALG],
+      dpop_bound_access_tokens_required: false,
+    }),
     authorization_servers: [authorizationServer],
     authorization_endpoint: `${authorizationServer}/authorize`,
     token_endpoint: `${authorizationServer}/token`,
