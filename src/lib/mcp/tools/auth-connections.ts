@@ -8,8 +8,10 @@ import { createKernelClient } from "@/lib/mcp/kernel-client";
 import { authConnectionCreateStorageNote } from "@/lib/mcp/profile-storage";
 import {
   AuthLoginStartError,
+  SIGN_IN_WITH_VAULT,
   waitForAuthConnection,
 } from "@/lib/mcp/tools/managed-auth-state";
+import { newLoginFailureReader } from "@/lib/mcp/tools/managed-auth-start-failure";
 import { managedAuthBrowserTelemetrySchema } from "@/lib/mcp/tools/managed-auth-telemetry";
 import {
   errorResponse,
@@ -51,12 +53,12 @@ function safeJsonResponse(value: unknown) {
 }
 
 export function registerAuthConnectionTools(server: McpServer) {
-  // manage_auth_connections -- Manage Kernel managed auth connections
+  // manage_auth_connections -- Manage hosted login agent connections
   server.registerTool(
     "manage_auth_connections",
     {
       description:
-        'manage reusable authenticated profiles for third-party websites. for organizations that already use connections. for a site with none, default to a vault credential (manage_vault_credentials, then manage_vault_items fill) and a saved profile; create a connection only if the user asks or uses them for other sites. on managed_auth_create_not_enabled, use a vault credential and don\'t retry. before a browser task that needs a user account, call "list" with the exact domain_filter and inspect every page. if one relevant connection is authenticated, create the browser with its profile_name. if multiple relevant accounts exist, ask the user which one to use. if authentication is needed and open_auth_login is available, prefer that secure app so credentials and mfa never enter chat: a direct user request to log in is already consent; if login is only discovered incidentally, ask first. for a new app login, choose a concise stable profile name derived from the service unless the user specified one. the programmatic actions remain available for every client: "create" or "update" a connection, "login" to start a hosted flow, "submit" fields or choices, "get" status, inspect the "timeline", "delete", or "wait" for completion. prefer interaction_id with canonical field_values or selected_choice_id when the connection returns fields or choices. when hitl is enabled and get returns flow_step=AWAITING_HUMAN_INTERVENTION, have the person complete the challenge in live_view_url, then submit the returned human_intervention choice. reauthentication never pauses for this step. after authentication, resume the original task with manage_browsers using the verified profile_name.',
+        'manage reusable authenticated profiles for third-party websites. these are hosted login agent connections, the older flow. default to fill from vault (manage_vault_credentials, then manage_vault_items fill) and a saved profile. create a connection only if the user explicitly asks for one or the organization already uses them. on managed_auth_create_not_enabled, switch to fill from vault and don\'t retry. before a browser task that needs a user account, call "list" with the exact domain_filter and inspect every page. if one relevant connection is authenticated, create the browser with its profile_name. if multiple relevant accounts exist, ask the user which one to use. if authentication is needed and open_auth_login is available, prefer that secure app so credentials and mfa never enter chat: a direct user request to log in is already consent; if login is only discovered incidentally, ask first. for a new app login, choose a concise stable profile name derived from the service unless the user specified one. the programmatic actions remain available for every client: "create" or "update" a connection, "login" to start a hosted flow, "submit" fields or choices, "get" status, inspect the "timeline", "delete", or "wait" for completion. prefer interaction_id with canonical field_values or selected_choice_id when the connection returns fields or choices. when hitl is enabled and get returns flow_step=AWAITING_HUMAN_INTERVENTION, have the person complete the challenge in live_view_url, then submit the returned human_intervention choice. reauthentication never pauses for this step. after authentication, resume the original task with manage_browsers using the verified profile_name.',
       inputSchema: objectRejectingRemovedParams("manage_auth_connections")({
         ...projectSelectionInputSchema(),
         action: z
@@ -184,7 +186,7 @@ export function registerAuthConnectionTools(server: McpServer) {
               })
               .strict()
               .describe(
-                "(create, update only) browser locale for future managed-auth sessions. not supported as a per-login override.",
+                "(create, update only) browser locale for future connection sessions. not supported as a per-login override.",
               )
               .optional(),
             challenge_handling: browserChallengeHandlingSchema
@@ -205,7 +207,7 @@ export function registerAuthConnectionTools(server: McpServer) {
             region: z
               .enum(["us-east", "us-west", "eu-west", "ap-southeast"])
               .describe(
-                "region for managed-auth browser sessions. defaults to us-east on create; omitted on update or login preserves or inherits the connection setting.",
+                "region for connection browser sessions. defaults to us-east on create; omitted on update or login preserves or inherits the connection setting.",
               )
               .optional(),
             stealth: z
@@ -221,7 +223,7 @@ export function registerAuthConnectionTools(server: McpServer) {
               .optional(),
           })
           .describe(
-            "managed-auth browser settings. create/update set defaults; login may override challenge_handling, proxy, region, telemetry, and the legacy compatibility flag, but not location.",
+            "connection browser settings. create/update set defaults; login may override challenge_handling, proxy, region, telemetry, and the legacy compatibility flag, but not location.",
           )
           .optional(),
         browser_telemetry: managedAuthBrowserTelemetrySchema
@@ -232,13 +234,13 @@ export function registerAuthConnectionTools(server: McpServer) {
         browser_region: z
           .enum(["us-east", "us-west", "eu-west", "ap-southeast"])
           .describe(
-            "deprecated: use `browser.region` instead. (create, update) set the region for future managed-auth browser sessions. (login) override the region for this login only. defaults to us-east on create; omitted on update or login preserves or inherits the connection setting.",
+            "deprecated: use `browser.region` instead. (create, update) set the region for future connection browser sessions. (login) override the region for this login only. defaults to us-east on create; omitted on update or login preserves or inherits the connection setting.",
           )
           .optional(),
         browser_stealth: z
           .boolean()
           .describe(
-            "deprecated: use the site-compatibility setting in `browser` instead. (create, update, login) whether managed-auth browser sessions use site-compatibility settings. defaults to true on create; omitted on update or login preserves or inherits the connection setting.",
+            "deprecated: use the site-compatibility setting in `browser` instead. (create, update, login) whether connection browser sessions use site-compatibility settings. defaults to true on create; omitted on update or login preserves or inherits the connection setting.",
           )
           .optional(),
         proxy_mode: z
@@ -331,7 +333,7 @@ export function registerAuthConnectionTools(server: McpServer) {
           .optional(),
       }),
       annotations: {
-        title: "manage KERNEL managed auth connections",
+        title: "manage hosted login agent connections",
         readOnlyHint: false,
         destructiveHint: true,
         idempotentHint: false,
@@ -340,10 +342,8 @@ export function registerAuthConnectionTools(server: McpServer) {
     },
     async (params, ctx) => {
       if (!ctx.http?.authInfo) throw new Error("authentication required");
-      const client = createKernelClient(
-        ctx.http.authInfo.token,
-        projectForOperation(ctx.http.authInfo, params),
-      );
+      const project = projectForOperation(ctx.http.authInfo, params);
+      const client = createKernelClient(ctx.http.authInfo.token, project);
 
       const buildProxy = () =>
         params.proxy_mode ? { mode: params.proxy_mode } : undefined;
@@ -747,12 +747,21 @@ export function registerAuthConnectionTools(server: McpServer) {
               {
                 timeoutMs: (params.wait_seconds ?? 25) * 1_000,
                 signal: ctx.mcpReq.signal,
+                ...(!params.id && {
+                  startFailure: newLoginFailureReader({
+                    authInfo: ctx.http.authInfo,
+                    project,
+                    domain: params.domain_filter!,
+                    profileName: params.profile_name!,
+                  }),
+                }),
               },
             );
             return safeJsonResponse({
               ...result,
-              instruction:
-                result.state === "authenticated"
+              instruction: result.start_failure
+                ? `the login never started, for the reason in start_failure. stop waiting, tell the user, and don't retry it on your own. ${SIGN_IN_WITH_VAULT}`
+                : result.state === "authenticated"
                   ? "authentication is verified. continue the pending task now, using this profile_name when creating the browser."
                   : result.state === "failed"
                     ? "authentication did not complete. explain the safe error and ask whether to retry the login flow."

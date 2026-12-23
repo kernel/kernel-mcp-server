@@ -1,4 +1,5 @@
-import { describe, expect, mock, test } from "bun:test";
+import { afterEach, describe, expect, mock, test } from "bun:test";
+import { APIError } from "@onkernel/sdk";
 import { encodeSessionId } from "@posthog/mcp";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { MANAGED_AUTH_APP_HTML } from "@/lib/mcp/apps/generated/managed-auth-app";
@@ -8,6 +9,7 @@ import {
   resetKernelClientFactory,
 } from "@/lib/mcp/kernel-client.test-fixtures";
 import { verifyAuthFlowCheckpoint } from "@/lib/mcp/tools/managed-auth-checkpoint";
+import { registerAuthConnectionTools } from "@/lib/mcp/tools/auth-connections";
 import {
   initializeDeclaresMcpApps,
   MANAGED_AUTH_MIME_TYPE,
@@ -21,16 +23,28 @@ process.env.CLERK_SECRET_KEY ??= "test-clerk-secret";
 // The capability gate falls back to a Redis marker (recorded by the route
 // layer at initialize) on stateless transports. Tests control it directly.
 let redisMarkerPresent = false;
+const loginFailures = new Map<string, string>();
+let loginFailureStoreDown = false;
+const loginFailureStore = () => {
+  if (loginFailureStoreDown) throw new Error("redis unavailable");
+  return loginFailures;
+};
 mock.module("@/lib/redis", () => ({
   hasMcpAppsClient: async () => redisMarkerPresent,
   markMcpAppsClient: async () => {},
+  setAuthLoginFailure: async (attempt: string, reason: string) =>
+    void loginFailureStore().set(attempt, reason),
+  getAuthLoginFailure: async (attempt: string) =>
+    loginFailureStore().get(attempt) ?? null,
+  clearAuthLoginFailure: async (attempt: string) =>
+    void loginFailureStore().delete(attempt),
 }));
 type ToolRegistration = {
   config: Record<string, any>;
   handler: (params: any, extra: any) => Promise<any>;
 };
 
-function captureRegistration({ appsSupport = true } = {}) {
+function captureRegistration({ appsSupport = true, connections = false } = {}) {
   const tools = new Map<string, ToolRegistration>();
   let resource:
     | {
@@ -75,6 +89,7 @@ function captureRegistration({ appsSupport = true } = {}) {
     },
   } as unknown as McpServer;
   registerAuthLoginApp(server);
+  if (connections) registerAuthConnectionTools(server);
   return {
     tools,
     get resource() {
@@ -310,6 +325,152 @@ describe("managed-auth MCP App registration", () => {
       }
     },
   );
+
+  describe("a new login rejected after the panel opened", () => {
+    const login = {
+      mode: "new_login",
+      domain: "example.com",
+      profile_name: "work",
+    };
+    const forbidden = (code: string) =>
+      APIError.generate(403, { code }, undefined, new Headers());
+    // Same signed-in person, with the token rotating between calls.
+    const as = (token: string, userId = "user_1") => {
+      const ctx = projectScopedExtra("proj_test", token);
+      ctx.http.authInfo.extra!.userId = userId;
+      return ctx;
+    };
+
+    function setUp({
+      entitlementsError,
+      createError,
+    }: {
+      entitlementsError: Error;
+      createError: Error;
+    }) {
+      const calls = { entitlements: 0, create: 0 };
+      kernelClientMock.factory = () => ({
+        get: async () => {
+          calls.entitlements++;
+          throw entitlementsError;
+        },
+        auth: {
+          connections: {
+            create: async () => {
+              calls.create++;
+              throw createError;
+            },
+            list: async () => ({
+              getPaginatedItems: () => [],
+              hasNextPage: () => false,
+            }),
+          },
+        },
+      });
+      return { calls, tools: captureRegistration({ connections: true }).tools };
+    }
+
+    afterEach(() => {
+      loginFailures.clear();
+      loginFailureStoreDown = false;
+      resetKernelClientFactory();
+    });
+
+    test.each([
+      {
+        name: "the lookup fails once and the organization is blocked",
+        entitlementsError: new Error("unavailable"),
+        createError: forbidden("managed_auth_create_not_enabled"),
+        code: "managed_auth_create_not_enabled",
+      },
+      {
+        name: "the token can never read entitlements and the organization is blocked",
+        entitlementsError: forbidden("insufficient_scope"),
+        createError: forbidden("managed_auth_create_not_enabled"),
+        code: "managed_auth_create_not_enabled",
+      },
+      {
+        name: "the token can neither read entitlements nor create connections",
+        entitlementsError: forbidden("insufficient_scope"),
+        createError: forbidden("insufficient_scope"),
+        code: "insufficient_scope",
+      },
+    ])(
+      "ends the agent's wait with the reason when $name",
+      async ({ entitlementsError, createError, code }) => {
+        const { tools, calls } = setUp({ entitlementsError, createError });
+
+        const opened = await tools
+          .get("open_auth_login")!
+          .handler(login, as("token_1"));
+        expect(opened.isError).toBeUndefined();
+        expect(calls.entitlements).toBe(1);
+        const { tool, arguments: waitArguments } =
+          opened.structuredContent.next_action;
+        const wait = (ctx = as("token_3")) =>
+          tools.get(tool)!.handler({ ...waitArguments, wait_seconds: 0 }, ctx);
+        expect((await wait()).structuredContent.state).toBe("pending");
+
+        const begun = await tools
+          .get("begin_auth_login")!
+          .handler(login, as("token_2"));
+        expect(begun.isError).toBe(true);
+        expect(begun.content[0].text).toContain("credential from your vault");
+        expect(calls.create).toBe(1);
+
+        const ended = (await wait()).structuredContent;
+        expect(ended.state).toBe("failed");
+        expect(ended.start_failure).toContain(`[code: ${code}]`);
+        expect(ended.instruction).toContain("stop waiting");
+        expect(ended.instruction).toContain("manage_vault_credentials");
+
+        // Another person's wait for the same site is unaffected.
+        const other = await wait(as("token_3", "user_2"));
+        expect(other.structuredContent.state).toBe("pending");
+
+        // Opening the panel again starts clean.
+        await tools.get("open_auth_login")!.handler(login, as("token_4"));
+        expect((await wait()).structuredContent.state).toBe("pending");
+      },
+    );
+
+    test("ends a wait that is already polling", async () => {
+      const { tools } = setUp({
+        entitlementsError: new Error("unavailable"),
+        createError: forbidden("managed_auth_create_not_enabled"),
+      });
+      const opened = await tools
+        .get("open_auth_login")!
+        .handler(login, as("token_1"));
+      const { tool, arguments: waitArguments } =
+        opened.structuredContent.next_action;
+      const waiting = tools.get(tool)!.handler(waitArguments, as("token_1"));
+      await tools.get("begin_auth_login")!.handler(login, as("token_1"));
+      expect((await waiting).structuredContent.state).toBe("failed");
+    });
+
+    test("keeps the panel and wait working when the store is down", async () => {
+      loginFailureStoreDown = true;
+      const { tools } = setUp({
+        entitlementsError: new Error("unavailable"),
+        createError: forbidden("managed_auth_create_not_enabled"),
+      });
+      const opened = await tools
+        .get("open_auth_login")!
+        .handler(login, as("token_1"));
+      expect(opened.isError).toBeUndefined();
+      const begun = await tools
+        .get("begin_auth_login")!
+        .handler(login, as("token_1"));
+      expect(begun.content[0].text).toContain("credential from your vault");
+      const { tool, arguments: waitArguments } =
+        opened.structuredContent.next_action;
+      const waited = await tools
+        .get(tool)!
+        .handler({ ...waitArguments, wait_seconds: 0 }, as("token_1"));
+      expect(waited.structuredContent.state).toBe("pending");
+    });
+  });
 
   test("app-only tools fail closed on hosts without MCP Apps support", async () => {
     const { tools } = captureRegistration({ appsSupport: false });

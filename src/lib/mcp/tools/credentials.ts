@@ -27,7 +27,7 @@ export function registerCredentialTools(
     "manage_credentials",
     {
       description:
-        'manage credentials stored in KERNEL for managed auth. "list" discovers credentials (optionally filtered by domain), "get" returns a credential\'s metadata (values are never returned), "totp_code" returns the current totp for credentials with a configured totp_secret, "create" stores a new credential, "update" changes its name/values/sso_provider/totp_secret; values are merged and remove_value_keys deletes selected stored fields. "delete" removes a credential by id or name. totp secrets accept a base32 secret (16-128 characters) or an otpauth:// uri; algorithm, digits, and period are optional settings.',
+        'manage credentials stored in KERNEL for hosted login agent connections. "list" discovers credentials (optionally filtered by domain), "get" returns a credential\'s metadata (values are never returned), "totp_code" returns the current totp for credentials with a configured totp_secret, "create" stores a new credential, "update" changes its name/values/sso_provider/totp_secret; values are merged and remove_value_keys deletes selected stored fields. "delete" removes a credential by id or name. totp secrets accept a base32 secret (16-128 characters) or an otpauth:// uri; algorithm, digits, and period are optional settings.',
       inputSchema: z.object({
         ...projectSelectionInputSchema(),
         action: z

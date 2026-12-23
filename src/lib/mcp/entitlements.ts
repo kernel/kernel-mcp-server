@@ -80,7 +80,7 @@ export async function resolveMcpEntitlements({
   }
 }
 
-// True only when the API says this organization can't create managed auth
+// True only when the API says this organization can't create hosted login agent
 // connections. Any other answer leaves the decision to the create call.
 export async function managedAuthCreateBlocked(
   client: Pick<KernelClient, "get">,

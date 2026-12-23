@@ -59,8 +59,17 @@ export interface AuthLoginInput {
   proxy?: ProxyConfig;
 }
 
+export const MANAGED_AUTH_CREATE_NOT_ENABLED =
+  "managed_auth_create_not_enabled";
+
+export const SIGN_IN_WITH_VAULT =
+  "switch to fill from vault: manage_vault_credentials, then manage_vault_items fill, then save the browser to a profile. if those tools aren't available, give the user the browser's live view to sign in, then save the profile.";
+
 export class AuthLoginStartError extends Error {
-  constructor(public readonly safeMessage: string) {
+  constructor(
+    public readonly safeMessage: string,
+    public readonly code?: string,
+  ) {
     super(safeMessage);
     this.name = "AuthLoginStartError";
   }
@@ -92,6 +101,8 @@ export interface AuthWaitSelector {
 export interface AuthWaitResult {
   state: "authenticated" | "failed" | "pending";
   connection?: SafeAuthConnection;
+  /** Why a new login never started, when the App reported that it could not. */
+  start_failure?: string;
 }
 
 const TERMINAL_ERROR_MESSAGES: Partial<
@@ -281,6 +292,7 @@ export async function waitForAuthConnection(
     timeoutMs?: number;
     pollIntervalMs?: number;
     signal?: AbortSignal;
+    startFailure?: () => Promise<string | null>;
   } = {},
 ): Promise<AuthWaitResult> {
   const timeoutMs = Math.max(0, options.timeoutMs ?? 25_000);
@@ -329,6 +341,16 @@ export async function waitForAuthConnection(
         }
         if (latest.flow_step === "AWAITING_HUMAN_INTERVENTION") {
           return { state: "pending", connection: latest };
+        }
+      }
+      if (options.startFailure && !(latest && hasLiveAuthFlow(latest))) {
+        const reason = await options.startFailure();
+        if (reason) {
+          return {
+            state: "failed",
+            ...(latest && { connection: latest }),
+            start_failure: reason,
+          };
         }
       }
     } catch (error) {
@@ -489,12 +511,18 @@ export async function beginAuthLogin(
     } catch (error) {
       const storageNote = authConnectionCreateStorageNote(error);
       if (storageNote) throw new AuthLoginStartError(storageNote);
-      if (
-        error instanceof APIError &&
-        apiErrorCode(error) === "managed_auth_create_not_enabled"
-      ) {
+      const code = error instanceof APIError ? apiErrorCode(error) : undefined;
+      if (code === MANAGED_AUTH_CREATE_NOT_ENABLED) {
         throw new AuthLoginStartError(
-          "this organization can't create managed auth connections. close the panel and sign in with a credential from your vault instead.",
+          "this organization can't create hosted login agent connections. close the panel and sign in with a credential from your vault instead.",
+          code,
+        );
+      }
+      // A denial that signing in again can fix keeps its challenge.
+      if (code === "insufficient_scope" && !scopeChallengeOf(error)) {
+        throw new AuthLoginStartError(
+          "this mcp connection doesn't have permission to create hosted login agent connections. close the panel and sign in with a credential from your vault instead.",
+          code,
         );
       }
       const existingId = conflictExistingId(error);

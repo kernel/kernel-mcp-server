@@ -216,6 +216,35 @@ export async function setNativeExchange(
   );
 }
 
+// Why a new managed-auth login could not start, from the App's failed call to
+// the agent's wait.
+function authLoginFailureKey(attempt: string): string {
+  return `auth-login-failure:${hashOpaqueToken(attempt)}`;
+}
+
+export async function setAuthLoginFailure(
+  attempt: string,
+  reason: string,
+  ttlSeconds: number,
+): Promise<void> {
+  await ensureConnected();
+  await withReconnect(() =>
+    client.setEx(authLoginFailureKey(attempt), ttlSeconds, reason),
+  );
+}
+
+export async function getAuthLoginFailure(
+  attempt: string,
+): Promise<string | null> {
+  await ensureConnected();
+  return await withReconnect(() => client.get(authLoginFailureKey(attempt)));
+}
+
+export async function clearAuthLoginFailure(attempt: string): Promise<void> {
+  await ensureConnected();
+  await withReconnect(() => client.del(authLoginFailureKey(attempt)));
+}
+
 // MCP Apps capability markers. Streamable HTTP creates one McpServer per
 // request, so initialize capability must survive in Redis. The key combines
 // the authenticated subject with the server-signed MCP transport session;
