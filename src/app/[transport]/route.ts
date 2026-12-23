@@ -393,7 +393,11 @@ async function handleAuthenticatedRequest(
           "Resource server requires nonce in DPoP proof",
           native.nonce,
         );
-      return createAuthErrorResponse(req, native.error, "Invalid DPoP proof");
+      return createAuthErrorResponse(
+        req,
+        native.error,
+        native.description ?? "Invalid DPoP proof",
+      );
     }
     if (native.status !== "ok")
       return refuseConnection(req, "authentication", "native_oauth", native);
@@ -430,7 +434,7 @@ async function handleAuthenticatedRequest(
     });
     if (native.nonce && response.ok) {
       response.headers.set("DPoP-Nonce", native.nonce);
-      response.headers.set("Cache-Control", "no-store");
+      response.headers.set("Cache-Control", "no-store, no-transform");
     }
     return response;
   }

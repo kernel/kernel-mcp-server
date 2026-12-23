@@ -91,7 +91,7 @@ export type NativeCredential = {
 
 export type NativeOAuthResult =
   | { status: "ok"; credential: NativeCredential; nonce?: string }
-  | { status: "proof_error"; error: "invalid_dpop_proof" }
+  | { status: "proof_error"; error: "invalid_dpop_proof"; description?: string }
   | { status: "proof_error"; error: "use_dpop_nonce"; nonce: string }
   | { status: "rejected"; statusCode: 401; description: string }
   | {
@@ -654,13 +654,20 @@ export async function authenticateNativeOAuth(
           error: proof,
           nonce: issueDpopNonce(config.dpop),
         };
+      if (proof === "invalid_iat")
+        return {
+          status: "proof_error",
+          error: "invalid_dpop_proof",
+          description:
+            "Check your clock: DPoP iat must be between 60 seconds ago and 30 seconds ahead",
+        };
       if (proof === "invalid_dpop_proof")
         return { status: "proof_error", error: proof };
       try {
         if (!(await claimProof(config.audience, jkt, proof.jti)))
           return { status: "proof_error", error: "invalid_dpop_proof" };
-      } catch {
-        throw unavailable("DPoP replay store unavailable");
+      } catch (error) {
+        throw unavailable(`DPoP replay store unavailable: ${reason(error)}`);
       }
     }
     return {

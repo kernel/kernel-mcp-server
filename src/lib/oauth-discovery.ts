@@ -62,14 +62,12 @@ export function oauthResourceMetadata(
   dpop?: { resource: string; issuer: string },
 ): Record<string, unknown> {
   const origin = oauthRequestOrigin(request);
-  const resource = `${origin}/mcp`;
-  const issuer = dpop?.resource === resource ? dpop.issuer : undefined;
   const authorizationServer =
-    issuer ?? kernelDeployment(origin)?.authorizationServer ?? origin;
+    dpop?.issuer ?? kernelDeployment(origin)?.authorizationServer ?? origin;
 
   return {
-    resource,
-    ...(issuer && {
+    resource: dpop?.resource ?? `${origin}/mcp`,
+    ...(dpop && {
       dpop_signing_alg_values_supported: [DPOP_ALG],
       dpop_bound_access_tokens_required: false,
     }),

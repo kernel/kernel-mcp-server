@@ -286,9 +286,14 @@ describe("native OAuth credentials", () => {
 
     test("advertises optional ES256 in discovery, challenges and CORS", async () => {
       const metadata = await (
-        await getResourceMetadata(new nextServer.NextRequest(metadataUrl))
+        await getResourceMetadata(
+          new nextServer.NextRequest(
+            "http://internal:3002/.well-known/oauth-protected-resource/mcp",
+          ),
+        )
       ).json();
       expect(metadata).toMatchObject({
+        resource: issuer.config.audience,
         authorization_servers: [issuer.config.issuer],
         authorization_endpoint: `${issuer.config.issuer}/authorize`,
         token_endpoint: `${issuer.config.issuer}/token`,
@@ -340,6 +345,16 @@ describe("native OAuth credentials", () => {
       expect(issuer.requests).toHaveLength(0);
     });
 
+    test("explains clock skew without changing the RFC error code", async () => {
+      const iat = Math.floor(Date.now() / 1000) - 90;
+      const response = await send(await client.sign(token, { iat }));
+      expect(response.status).toBe(401);
+      const header = response.headers.get("WWW-Authenticate");
+      expect(header).toContain('error="invalid_dpop_proof"');
+      expect(header).toContain("iat");
+      expect(claim).not.toHaveBeenCalled();
+    });
+
     test("checks proofs and claims each jti before using a cached exchange", async () => {
       const nonce = await challenge();
       expect(issuer.requests).toHaveLength(0);
@@ -356,7 +371,7 @@ describe("native OAuth credentials", () => {
       const renewed = first.headers.get("DPoP-Nonce");
       expect(renewed).toBeTruthy();
       expect(renewed).not.toBe(nonce);
-      expect(first.headers.get("Cache-Control")).toBe("no-store");
+      expect(first.headers.get("Cache-Control")).toBe("no-store, no-transform");
       expect(first.headers.get("Access-Control-Expose-Headers")).toContain(
         "DPoP-Nonce",
       );
@@ -406,9 +421,18 @@ describe("native OAuth credentials", () => {
       resetNativeOAuthForTests(cache.store, async () => {
         throw new Error("redis down");
       });
-      const failed = await send(await client.sign(token, { nonce }));
-      expect(failed.status).toBe(503);
-      expect(failed.headers.get("Retry-After")).toBe("1");
+      const warn = spyOn(console, "warn").mockImplementation(() => {});
+      try {
+        const failed = await send(await client.sign(token, { nonce }));
+        expect(failed.status).toBe(503);
+        expect(failed.headers.get("Retry-After")).toBe("1");
+        expect(await failed.text()).not.toContain("redis down");
+        expect(warn).toHaveBeenCalledWith(
+          "DPoP replay store unavailable: redis down",
+        );
+      } finally {
+        warn.mockRestore();
+      }
       expect(reads).not.toHaveBeenCalled();
       expect(issuer.requests).toHaveLength(1);
       expect(kernelPaths).toEqual(["/auth/context"]);

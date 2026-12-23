@@ -1,5 +1,5 @@
 import { createClient } from "redis";
-import { createHash, createHmac } from "crypto";
+import { createHash, createHmac, randomUUID } from "crypto";
 import { mcpAppsMarkerKey } from "@/lib/mcp-apps-marker";
 import {
   type OAuthAuthorizationContext,
@@ -187,7 +187,6 @@ export async function getAuthorizationContextForClientId({
 
 export { client as redisClient };
 
-// Never retry an ambiguous SET NX: the first command may have succeeded.
 export async function claimDpopProof(
   resource: string,
   jkt: string,
@@ -197,18 +196,17 @@ export async function claimDpopProof(
     .update(JSON.stringify([resource, jkt, jti]))
     .digest("hex");
   await ensureConnected();
-  try {
-    const result = await withTimeout(() =>
-      client.set(`mcp-dpop:${digest}`, "1", {
-        condition: "NX",
-        expiration: { type: "EX", value: 180 },
-      }),
-    );
-    return result === "OK";
-  } catch (error) {
-    if (error instanceof RedisCommandTimeoutError) resetClient();
-    throw error;
-  }
+  // Reuse the marker only on reconnect. If the write succeeded but the
+  // reply was lost, SET NX GET returns our own marker instead of a replay.
+  const marker = randomUUID();
+  const previous = await withReconnect(() =>
+    client.set(`mcp-dpop:${digest}`, marker, {
+      condition: "NX",
+      GET: true,
+      expiration: { type: "EX", value: 180 },
+    }),
+  );
+  return previous === null || previous === marker;
 }
 
 // Exchanged native OAuth tokens. The key is an HMAC of the incoming token's

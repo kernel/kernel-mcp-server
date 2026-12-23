@@ -69,7 +69,9 @@ export async function verifyDpopProof(
   token: string,
   jkt: string,
   config: DpopConfig,
-): Promise<{ jti: string } | "invalid_dpop_proof" | "use_dpop_nonce"> {
+): Promise<
+  { jti: string } | "invalid_dpop_proof" | "invalid_iat" | "use_dpop_nonce"
+> {
   const proof = request.headers.get("DPoP");
   // Headers joins duplicate fields with a comma. Do not let a permissive
   // base64 decoder accept anything other than a single compact JWS.
@@ -102,13 +104,12 @@ export async function verifyDpopProof(
       !matchesTarget(request, config.resource, htu) ||
       ath !== createHash("sha256").update(token, "ascii").digest("base64url") ||
       typeof iat !== "number" ||
-      iat < now - 60 ||
-      iat > now + CLOCK_SKEW_SECONDS ||
       typeof jti !== "string" ||
       !jti.trim() ||
       jti.length > 256
     )
       return "invalid_dpop_proof";
+    if (iat < now - 60 || iat > now + CLOCK_SKEW_SECONDS) return "invalid_iat";
     if (!validNonce(config, nonce)) return "use_dpop_nonce";
     return { jti };
   } catch {

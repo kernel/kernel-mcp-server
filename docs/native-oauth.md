@@ -72,9 +72,24 @@ new proof containing the `DPoP-Nonce` response value. Nonces are valid for
 five minutes and renewed on success. Before using any cached exchange, the
 server verifies the signature, key binding, method, URI, access token hash,
 nonce and `iat` (60 seconds behind to 30 seconds ahead). All replicas must
-share Redis: it records each key's proof `jti` for 180 seconds. If that
-write fails the request returns 503. The proof is not forwarded; the issuer
-must exchange a bound MCP token for an unbound API Bearer token.
+share Redis 7 or newer: it records each key's proof `jti` for 180 seconds.
+If the write fails after a reconnect, the request returns 503. The proof is
+not forwarded; the issuer must exchange a bound MCP token for an unbound
+API Bearer token.
+
+### DPoP rollout and rollback
+
+1. Deploy the verifier to every MCP replica with `DPOP_NONCE_SECRET` unset.
+   Verify that a bound token presented as Bearer is rejected.
+2. Deploy issuer and API support with bound-token issuance off.
+3. Configure the nonce secret on every MCP replica and check discovery,
+   nonce challenges and replay protection before enabling issuance.
+4. Enable bound-token issuance.
+
+To roll back, stop issuing bound tokens (including on refresh) and wait for
+outstanding bound access tokens to expire (ten minutes plus clock tolerance)
+before reverting MCP. Older replicas ignore `cnf` and would accept the
+remaining tokens as Bearer. Never downgrade bound refresh tokens to Bearer.
 
 ### Caching and freshness
 

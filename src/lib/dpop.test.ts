@@ -58,9 +58,12 @@ describe("DPoP proof verification", () => {
       const proof = await client.sign(token, { nonce, iat, jti: "test-id" });
       expect(await verify(proof)).toEqual({ jti: "test-id" });
     }
+    for (const iat of [now - 61, now + 31]) {
+      expect(await verify(await client.sign(token, { nonce, iat }))).toBe(
+        "invalid_iat",
+      );
+    }
     for (const claims of [
-      { iat: now - 61 },
-      { iat: now + 31 },
       { iat: undefined },
       { iat: "now" },
       { jti: undefined },
