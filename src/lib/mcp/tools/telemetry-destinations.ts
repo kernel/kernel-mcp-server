@@ -255,10 +255,10 @@ export function registerTelemetryDestinationTools(
         if (error instanceof APIError && error.status === 409) {
           if (action === "update" && name !== undefined) {
             note =
-              "names must be unique; a managed auth connection selecting this destination by name also blocks renaming it.";
+              "names must be unique; a hosted login agent connection selecting this destination by name also blocks renaming it.";
           } else if (action === "delete") {
             note =
-              "deletion is blocked while browsers or managed auth are using this destination, or a managed auth connection still selects it.";
+              "deletion is blocked while browsers or connection logins are using this destination, or a hosted login agent connection still selects it.";
           }
         }
         throwToolError(

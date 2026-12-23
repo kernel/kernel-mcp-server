@@ -4,6 +4,7 @@ import {
   defaultMcpDependencies,
   type McpDependencies,
 } from "@/lib/mcp/dependencies";
+import type { KernelClient } from "@/lib/mcp/kernel-client";
 
 const entitlementsSchema = z.object({
   features: z.record(z.string(), z.unknown()),
@@ -76,6 +77,28 @@ export async function resolveMcpEntitlements({
     // Do not expose upstream error bodies or cache transient failures.
     console.warn("Unable to resolve MCP feature entitlements; tools disabled");
     return { vaults: false, search: false };
+  }
+}
+
+// True only when the API says this organization can't create hosted login agent
+// connections. Any other answer leaves the decision to the create call.
+export async function managedAuthCreateBlocked(
+  client: Pick<KernelClient, "get">,
+): Promise<boolean> {
+  try {
+    const parsed = entitlementsSchema.safeParse(
+      await client.get<unknown>("/org/entitlements", {
+        maxRetries: 0,
+        timeout: 5_000,
+      }),
+    );
+    if (!parsed.success) return false;
+    const feature = featureSchema.safeParse(
+      parsed.data.features.managed_auth_create,
+    );
+    return feature.success && !feature.data.enabled;
+  } catch {
+    return false;
   }
 }
 

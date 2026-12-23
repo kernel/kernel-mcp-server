@@ -72,6 +72,27 @@ describe("managed-auth start/resume state machine", () => {
     },
   );
 
+  test("secure App points a blocked organization to vault credentials", async () => {
+    const { client, calls } = fakeClient({
+      initial: connection(),
+      createError: APIError.generate(
+        403,
+        { code: "managed_auth_create_not_enabled" },
+        undefined,
+        new Headers(),
+      ),
+    });
+    await expect(
+      beginAuthLogin(client, {
+        mode: "new_login",
+        domain: "example.com",
+        profile_name: "work",
+      }),
+    ).rejects.toThrow("sign in with a credential from your vault");
+    expect(calls.retrieve).toBe(0);
+    expect(calls.login).toBe(0);
+  });
+
   test("secure App login defaults replay and operational telemetry on", async () => {
     const initial = connection();
     const { client, calls } = fakeClient({ initial });

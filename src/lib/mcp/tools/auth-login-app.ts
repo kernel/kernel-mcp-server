@@ -1,8 +1,10 @@
+import { APIError } from "@onkernel/sdk";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { browserChallengeHandlingSchema } from "@/lib/mcp/browser-config";
 import { MANAGED_AUTH_APP_HTML } from "@/lib/mcp/apps/generated/managed-auth-app";
 import { mcpAppsAuthSubject } from "@/lib/mcp-apps-marker";
+import { managedAuthCreateBlocked } from "@/lib/mcp/entitlements";
 import { createKernelClient } from "@/lib/mcp/kernel-client";
 import { mcpServerOrigin } from "@/lib/oauth-discovery";
 import {
@@ -12,6 +14,8 @@ import {
 } from "@/lib/mcp/tools/mcp-apps-gate";
 import {
   AuthLoginStartError,
+  MANAGED_AUTH_CREATE_NOT_ENABLED,
+  SIGN_IN_WITH_VAULT,
   beginAuthLogin,
   type AuthLoginInput,
   hasLiveAuthFlow,
@@ -19,8 +23,16 @@ import {
   toSafeAuthConnection,
   validateAuthLoginInput,
 } from "@/lib/mcp/tools/managed-auth-state";
+import {
+  clearNewLoginFailure,
+  recordNewLoginFailure,
+} from "@/lib/mcp/tools/managed-auth-start-failure";
 import { managedAuthBrowserTelemetrySchema } from "@/lib/mcp/tools/managed-auth-telemetry";
-import { errorResponse, throwToolError } from "@/lib/mcp/responses";
+import {
+  apiErrorCode,
+  errorResponse,
+  throwToolError,
+} from "@/lib/mcp/responses";
 import { scopeChallengeOf } from "@/lib/scope-challenge";
 import {
   DEPRECATED_TOOL_PARAMS,
@@ -68,7 +80,7 @@ const authLoginInputSchema = (
     record_session: z
       .boolean()
       .describe(
-        "record replay video for this managed-auth flow and make it the connection default for new connections. defaults to true in the secure app.",
+        "record replay video for this login and make it the connection default for new connections. defaults to true in the secure app.",
       )
       .default(true),
     browser: z
@@ -85,7 +97,7 @@ const authLoginInputSchema = (
           .optional(),
         region: z
           .enum(["us-east", "us-west", "eu-west", "ap-southeast"])
-          .describe("region for the managed-auth browser session.")
+          .describe("region for the login browser session.")
           .optional(),
         stealth: z
           .boolean()
@@ -100,18 +112,18 @@ const authLoginInputSchema = (
           .optional(),
       })
       .describe(
-        "browser settings for this managed-auth flow. they become the connection defaults for a new login or override them for this reauth.",
+        "browser settings for this login. they become the connection defaults for a new login or override them for this reauth.",
       )
       .optional(),
     browser_telemetry: managedAuthBrowserTelemetrySchema
       .describe(
-        "deprecated: use `browser.telemetry` instead. browser telemetry for this managed-auth flow and the connection default for new connections. defaults to { enabled: true }, which captures the operational categories (control, connection, system, captcha).",
+        "deprecated: use `browser.telemetry` instead. browser telemetry for this login and the connection default for new connections. defaults to { enabled: true }, which captures the operational categories (control, connection, system, captcha).",
       )
       .optional(),
     region: z
       .enum(["us-east", "us-west", "eu-west", "ap-southeast"])
       .describe(
-        "deprecated: use `browser.region` instead. region for the managed-auth browser session. sets the connection default for a new login or overrides it for this reauth.",
+        "deprecated: use `browser.region` instead. region for the login browser session. sets the connection default for a new login or overrides it for this reauth.",
       )
       .optional(),
   });
@@ -169,18 +181,27 @@ function inputFromParams(params: AuthLoginParams): AuthLoginInput {
   };
 }
 
+const SCOPE_CHALLENGE_MESSAGE =
+  "managed authentication needs a permission this connection lacks.";
+
 // A refusal signing in again can fix keeps the API error, so the tool result
 // carries its challenge (see returnScopeChallenges) instead of retry text.
 function throwIfScopeChallenged(tool: string, mode: string, error: unknown) {
   if (scopeChallengeOf(error)) {
-    throwToolError(
-      tool,
-      mode,
-      error,
-      undefined,
-      "managed authentication needs a permission this connection lacks.",
-    );
+    throwToolError(tool, mode, error, undefined, SCOPE_CHALLENGE_MESSAGE);
   }
+}
+
+// A denial without a challenge is one that signing in again cannot fix.
+function permissionError(error: unknown): AuthLoginStartError | null {
+  return error instanceof APIError &&
+    apiErrorCode(error) === "insufficient_scope" &&
+    !scopeChallengeOf(error)
+    ? new AuthLoginStartError(
+        "this mcp connection doesn't have permission to start this login. close the panel and sign in with a credential from your vault instead.",
+        "insufficient_scope",
+      )
+    : null;
 }
 
 export function registerAuthLoginApp(server: McpServer) {
@@ -211,9 +232,9 @@ export function registerAuthLoginApp(server: McpServer) {
   server.registerTool(
     "open_auth_login",
     {
-      title: "open secure managed-auth login",
+      title: "open secure hosted login",
       description:
-        'open KERNEL\'s secure interactive login panel so the user can enter credentials and mfa without exposing them to the conversation. use this when a user directly asks to log in/sign in, or after a protected browser task discovers authentication is needed and the user consents. a direct request to log in is already consent; do not ask again. first list manage_auth_connections for the exact domain across all pages. reuse an authenticated connection, ask the user to choose only when multiple relevant accounts exist, or call this tool with mode="reauth" and connection_id for an existing connection that needs authentication. if none exists, call with mode="new_login", domain, and a concise stable profile_name derived from the service (for example "hacker-news") unless the user supplied one; do not ask solely for a profile name. replay recording and default operational browser telemetry are enabled unless explicitly disabled with record_session=false or browser.telemetry={enabled:false}. this launcher never creates or starts a flow—the app does that only after the user clicks continue. immediately follow the returned next_action, repeat its read-only wait while pending, then resume the original task using the authenticated profile_name. never ask for passwords, credentials, otps, or mfa values in chat.',
+        'open KERNEL\'s secure interactive login panel so the user can enter credentials and mfa without exposing them to the conversation. this creates a hosted login agent connection, the older flow. default to fill from vault; see manage_auth_connections for when to create a connection. use this when a user directly asks to log in/sign in, or after a protected browser task discovers authentication is needed and the user consents. a direct request to log in is already consent; do not ask again. first list manage_auth_connections for the exact domain across all pages. reuse an authenticated connection, ask the user to choose only when multiple relevant accounts exist, or call this tool with mode="reauth" and connection_id for an existing connection that needs authentication. for a new connection, call with mode="new_login", domain, and a concise stable profile_name derived from the service (for example "hacker-news") unless the user supplied one; do not ask solely for a profile name. replay recording and default operational browser telemetry are enabled unless explicitly disabled with record_session=false or browser.telemetry={enabled:false}. this launcher never creates or starts a flow—the app does that only after the user clicks continue. immediately follow the returned next_action, repeat its read-only wait while pending, then resume the original task using the authenticated profile_name. never ask for passwords, credentials, otps, or mfa values in chat.',
       inputSchema: authLoginInputSchema("open_auth_login"),
       annotations: {
         readOnlyHint: false,
@@ -238,6 +259,20 @@ export function registerAuthLoginApp(server: McpServer) {
       const validationError = validateAuthLoginInput(input);
       if (validationError) return errorResponse(`error: ${validationError}`);
       const client = createKernelClient(ctx.http.authInfo.token, project);
+
+      if (input.mode === "new_login") {
+        if (await managedAuthCreateBlocked(client)) {
+          return errorResponse(
+            `error: this organization can't create hosted login agent connections [code: ${MANAGED_AUTH_CREATE_NOT_ENABLED}]. do not retry or wait for a login. ${SIGN_IN_WITH_VAULT}`,
+          );
+        }
+        await clearNewLoginFailure({
+          authInfo: ctx.http.authInfo,
+          project,
+          domain: input.domain!,
+          profileName: input.profile_name!,
+        });
+      }
 
       try {
         const reauthConnection =
@@ -383,12 +418,29 @@ export function registerAuthLoginApp(server: McpServer) {
           },
         };
       } catch (error) {
+        const startError =
+          error instanceof AuthLoginStartError ? error : permissionError(error);
+        const message =
+          startError?.safeMessage ??
+          "managed authentication could not start. close the panel and retry.";
+        if (input.mode === "new_login") {
+          await recordNewLoginFailure(
+            {
+              authInfo: ctx.http.authInfo,
+              project,
+              domain: input.domain!,
+              profileName: input.profile_name!,
+            },
+            {
+              message: scopeChallengeOf(error)
+                ? `${SCOPE_CHALLENGE_MESSAGE} the user can grant it by reconnecting this mcp server.`
+                : message,
+              ...(startError?.code && { code: startError.code }),
+            },
+          );
+        }
         throwIfScopeChallenged("begin_auth_login", input.mode, error);
-        return errorResponse(
-          error instanceof AuthLoginStartError
-            ? error.safeMessage
-            : "managed authentication could not start. close the panel and retry.",
-        );
+        return errorResponse(message);
       }
     },
   );
