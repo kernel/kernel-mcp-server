@@ -48,7 +48,7 @@ import type { AuthorizeDependencies } from "@/app/authorize/route";
 
 const { NextRequest } = await import("next/server");
 const { tokenRequest } = await import("@/app/token/route");
-const { authorizeRequest } = await import("@/app/authorize/route");
+const { authorizeSelectionRequest } = await import("@/app/authorize/route");
 const { deriveS256CodeChallenge, organizationAuthorizationContext } =
   await import("@/lib/oauth-context");
 const { resolveAuthorizationContext } = await import("@/lib/org-utils");
@@ -242,16 +242,27 @@ async function runToken(
 }
 
 async function authorize(query: Record<string, string>): Promise<void> {
+  const { access_scope, project_id, ...oauthParams } = query;
   const request = new NextRequest(
-    `https://auth.recording.invalid/authorize?${new URLSearchParams({
-      org_id: ORG_ID,
-      ...query,
-    })}`,
+    "https://auth.recording.invalid/select-org/authorize",
+    {
+      method: "POST",
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({
+        query: new URLSearchParams(oauthParams).toString(),
+        org_id: ORG_ID,
+        access_scope,
+        project_id,
+      }),
+    },
   );
-  const response = await authorizeRequest(request, authorizeDependencies());
-  if (response.status !== 307) {
+  const response = await authorizeSelectionRequest(
+    request,
+    authorizeDependencies(),
+  );
+  if (response.status !== 200) {
     throw new Error(
-      `authorize returned ${response.status}, expected 307 redirect: ${await response.text()}`,
+      `authorize returned ${response.status}, expected 200: ${await response.text()}`,
     );
   }
 }
