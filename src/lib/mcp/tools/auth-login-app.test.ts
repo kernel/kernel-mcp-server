@@ -420,8 +420,8 @@ describe("managed-auth MCP App registration", () => {
 
         const ended = (await wait()).structuredContent;
         expect(ended.state).toBe("failed");
-        expect(ended.start_failure).toContain(`[code: ${code}]`);
-        expect(ended.instruction).toContain("stop waiting");
+        expect(ended.start_failure.code).toBe(code);
+        expect(ended.instruction).toContain("don't retry");
         expect(ended.instruction).toContain("manage_vault_credentials");
 
         // Another person's wait for the same site is unaffected.
@@ -431,6 +431,54 @@ describe("managed-auth MCP App registration", () => {
         // Opening the panel again starts clean.
         await tools.get("open_auth_login")!.handler(login, as("token_4"));
         expect((await wait()).structuredContent.state).toBe("pending");
+      },
+    );
+
+    test.each([
+      {
+        name: "a permission the user can grant",
+        createError: APIError.generate(
+          403,
+          { code: "insufficient_scope" },
+          undefined,
+          new Headers({
+            "WWW-Authenticate":
+              'Bearer error="insufficient_scope", scope="auth_connections:create"',
+          }),
+        ),
+        message: "reconnecting this mcp server",
+      },
+      {
+        name: "a temporary error",
+        createError: new Error("upstream detail"),
+        message: "could not start",
+      },
+    ])(
+      "lets the agent offer another try after $name",
+      async ({ createError, message }) => {
+        const { tools } = setUp({
+          entitlementsError: new Error("unavailable"),
+          createError,
+        });
+        const opened = await tools
+          .get("open_auth_login")!
+          .handler(login, as("token_1"));
+        await tools
+          .get("begin_auth_login")!
+          .handler(login, as("token_1"))
+          .catch(() => {});
+        const { tool, arguments: waitArguments } =
+          opened.structuredContent.next_action;
+        const ended = await tools
+          .get(tool)!
+          .handler({ ...waitArguments, wait_seconds: 0 }, as("token_1"));
+        expect(ended.structuredContent.state).toBe("failed");
+        expect(ended.structuredContent.start_failure.message).toContain(
+          message,
+        );
+        expect(ended.structuredContent.start_failure.code).toBeUndefined();
+        expect(ended.structuredContent.instruction).toContain("try again");
+        expect(JSON.stringify(ended)).not.toContain("upstream detail");
       },
     );
 

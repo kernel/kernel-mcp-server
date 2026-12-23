@@ -98,11 +98,17 @@ export interface AuthWaitSelector {
   flowCheckpoint?: string;
 }
 
+export interface AuthLoginStartFailure {
+  message: string;
+  /** Set when trying again cannot succeed. */
+  code?: string;
+}
+
 export interface AuthWaitResult {
   state: "authenticated" | "failed" | "pending";
   connection?: SafeAuthConnection;
   /** Why a new login never started, when the App reported that it could not. */
-  start_failure?: string;
+  start_failure?: AuthLoginStartFailure;
 }
 
 const TERMINAL_ERROR_MESSAGES: Partial<
@@ -292,7 +298,7 @@ export async function waitForAuthConnection(
     timeoutMs?: number;
     pollIntervalMs?: number;
     signal?: AbortSignal;
-    startFailure?: () => Promise<string | null>;
+    startFailure?: () => Promise<AuthLoginStartFailure | null>;
   } = {},
 ): Promise<AuthWaitResult> {
   const timeoutMs = Math.max(0, options.timeoutMs ?? 25_000);
@@ -344,12 +350,12 @@ export async function waitForAuthConnection(
         }
       }
       if (options.startFailure && !(latest && hasLiveAuthFlow(latest))) {
-        const reason = await options.startFailure();
-        if (reason) {
+        const failure = await options.startFailure();
+        if (failure) {
           return {
             state: "failed",
             ...(latest && { connection: latest }),
-            start_failure: reason,
+            start_failure: failure,
           };
         }
       }

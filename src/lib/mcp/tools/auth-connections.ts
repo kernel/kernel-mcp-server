@@ -760,7 +760,9 @@ export function registerAuthConnectionTools(server: McpServer) {
             return safeJsonResponse({
               ...result,
               instruction: result.start_failure
-                ? `the login never started, for the reason in start_failure. stop waiting, tell the user, and don't retry it on your own. ${SIGN_IN_WITH_VAULT}`
+                ? result.start_failure.code
+                  ? `the login can't start, for the reason in start_failure. stop waiting, tell the user, and don't retry. ${SIGN_IN_WITH_VAULT}`
+                  : `the login didn't start, for the reason in start_failure. stop waiting and tell the user. if they want to try again, resolve the reason first, then call open_auth_login. otherwise, ${SIGN_IN_WITH_VAULT}`
                 : result.state === "authenticated"
                   ? "authentication is verified. continue the pending task now, using this profile_name when creating the browser."
                   : result.state === "failed"

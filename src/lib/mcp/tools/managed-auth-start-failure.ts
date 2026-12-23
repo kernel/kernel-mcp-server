@@ -1,6 +1,7 @@
 import type { AuthInfo } from "@modelcontextprotocol/server";
 import { mcpAppsAuthSubject } from "@/lib/mcp-apps-marker";
 import { connectionContextFromAuthInfo } from "@/lib/mcp/project-selection";
+import type { AuthLoginStartFailure } from "@/lib/mcp/tools/managed-auth-state";
 import {
   clearAuthLoginFailure,
   getAuthLoginFailure,
@@ -40,12 +41,12 @@ function attemptKey({
 
 export async function recordNewLoginFailure(
   selector: NewLoginSelector,
-  reason: string,
+  failure: AuthLoginStartFailure,
 ): Promise<void> {
   try {
     await setAuthLoginFailure(
       attemptKey(selector),
-      reason,
+      JSON.stringify(failure),
       FAILURE_TTL_SECONDS,
     );
   } catch (error) {
@@ -63,14 +64,15 @@ export async function clearNewLoginFailure(
   }
 }
 
-// Reads the reason, at most until the store fails once, so an outage cannot
+// Reads the failure, at most until the store fails once, so an outage cannot
 // slow every poll of a wait.
 export function newLoginFailureReader(selector: NewLoginSelector) {
   let available = true;
-  return async (): Promise<string | null> => {
+  return async (): Promise<AuthLoginStartFailure | null> => {
     if (!available) return null;
     try {
-      return await getAuthLoginFailure(attemptKey(selector));
+      const failure = await getAuthLoginFailure(attemptKey(selector));
+      return failure ? (JSON.parse(failure) as AuthLoginStartFailure) : null;
     } catch (error) {
       available = false;
       console.error("could not read managed-auth start failure:", error);

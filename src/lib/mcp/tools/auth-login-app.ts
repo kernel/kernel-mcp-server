@@ -406,9 +406,6 @@ export function registerAuthLoginApp(server: McpServer) {
           startError?.safeMessage ??
           "managed authentication could not start. close the panel and retry.";
         if (input.mode === "new_login") {
-          const reason = scopeChallengeOf(error)
-            ? SCOPE_CHALLENGE_MESSAGE
-            : message;
           await recordNewLoginFailure(
             {
               authInfo: ctx.http.authInfo,
@@ -416,7 +413,12 @@ export function registerAuthLoginApp(server: McpServer) {
               domain: input.domain!,
               profileName: input.profile_name!,
             },
-            startError?.code ? `${reason} [code: ${startError.code}]` : reason,
+            {
+              message: scopeChallengeOf(error)
+                ? `${SCOPE_CHALLENGE_MESSAGE} the user can grant it by reconnecting this mcp server.`
+                : message,
+              ...(startError?.code && { code: startError.code }),
+            },
           );
         }
         throwIfScopeChallenged("begin_auth_login", input.mode, error);
