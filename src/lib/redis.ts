@@ -1,4 +1,4 @@
-import { createClient } from "redis";
+import * as redis from "redis";
 import { createHash, createHmac, randomUUID } from "crypto";
 import { mcpAppsMarkerKey } from "@/lib/mcp-apps-marker";
 import {
@@ -19,13 +19,12 @@ if (redisTlsServerName && parsedRedisUrl?.protocol !== "rediss:") {
 // error instead of blocking the caller (e.g. OAuth token exchange).
 const COMMAND_TIMEOUT_MS = 5000;
 
-// connect() makes one attempt per connectTimeout and consults reconnectStrategy
-// between attempts. Bounding both caps how long connect() can block: an
-// unreachable Redis fails after ~MAX_CONNECT_ATTEMPTS x CONNECT_TIMEOUT_MS
-// instead of retrying forever, while a healthy connect still returns in <1s.
+// Retry connection attempts only inside the shared connect promise. After a
+// disconnect, the next command reconnects rather than racing a background loop.
 const CONNECT_TIMEOUT_MS = 3000;
 const MAX_CONNECT_ATTEMPTS = 2;
 const reconnectStrategy = (retries: number) => {
+  if (!connectPromise) return false;
   if (retries >= MAX_CONNECT_ATTEMPTS - 1) {
     return new Error(
       `Redis unavailable after ${MAX_CONNECT_ATTEMPTS} connect attempts`,
@@ -36,8 +35,9 @@ const reconnectStrategy = (retries: number) => {
 
 let connectPromise: Promise<void> | null = null;
 
-const client = createClient({
+const client = redis.createClient({
   url: redisUrl,
+  disableOfflineQueue: true,
   socket: redisTlsServerName
     ? {
         host: parsedRedisUrl!.hostname,
@@ -66,9 +66,7 @@ function resetClient(): void {
 
 async function ensureConnected(): Promise<void> {
   if (connectPromise) return await connectPromise;
-  // An open but not yet ready socket is reconnecting automatically. node-redis
-  // queues commands until ready; destroying it here would race that reconnect.
-  if (client.isOpen) return;
+  if (client.isOpen && client.isReady) return;
   connectPromise = openConnection().finally(() => {
     connectPromise = null;
   });
@@ -76,11 +74,24 @@ async function ensureConnected(): Promise<void> {
 }
 
 async function openConnection(): Promise<void> {
+  // connectTimeout ends when TCP/TLS connects, before the Redis handshake.
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  const onConnect = () => {
+    timer = setTimeout(resetClient, CONNECT_TIMEOUT_MS);
+  };
+  const clearTimer = () => clearTimeout(timer);
+  client.on("connect", onConnect);
+  client.on("error", clearTimer);
   try {
     await client.connect();
+    if (!client.isOpen || !client.isReady) throw new redis.ClientClosedError();
   } catch (err) {
     resetClient();
     throw err;
+  } finally {
+    clearTimer();
+    client.off("connect", onConnect);
+    client.off("error", clearTimer);
   }
 }
 
@@ -190,13 +201,13 @@ export async function claimDpopProof(
   // Reuse the marker only on reconnect. If the write succeeded but the
   // reply was lost, SET NX GET returns our own marker instead of a replay.
   const marker = randomUUID();
-  const previous = await withReconnect(() =>
+  const claim = () =>
     client.set(`mcp-dpop:${digest}`, marker, {
       condition: "NX",
       GET: true,
       expiration: { type: "EX", value: 180 },
-    }),
-  );
+    });
+  const previous = await withReconnect(claim, { retryOnReset: true });
   return previous === null || previous === marker;
 }
 
@@ -410,12 +421,18 @@ async function withTimeout<T>(operation: () => Promise<T>): Promise<T> {
   }
 }
 
-async function withReconnect<T>(operation: () => Promise<T>): Promise<T> {
+async function withReconnect<T>(
+  operation: () => Promise<T>,
+  { retryOnReset = false } = {},
+): Promise<T> {
   const epoch = client.socketEpoch;
   try {
     return await withTimeout(operation);
   } catch (err) {
     if (
+      err instanceof redis.ClientClosedError ||
+      err instanceof redis.ClientOfflineError ||
+      (retryOnReset && err instanceof redis.DisconnectsClientError) ||
       isTransientSocketError(err) ||
       err instanceof RedisCommandTimeoutError
     ) {
