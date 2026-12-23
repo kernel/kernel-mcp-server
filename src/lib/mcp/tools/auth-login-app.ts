@@ -3,6 +3,7 @@ import { z } from "zod";
 import { browserChallengeHandlingSchema } from "@/lib/mcp/browser-config";
 import { MANAGED_AUTH_APP_HTML } from "@/lib/mcp/apps/generated/managed-auth-app";
 import { mcpAppsAuthSubject } from "@/lib/mcp-apps-marker";
+import { managedAuthCreateBlocked } from "@/lib/mcp/entitlements";
 import { createKernelClient } from "@/lib/mcp/kernel-client";
 import { mcpServerOrigin } from "@/lib/oauth-discovery";
 import {
@@ -213,7 +214,7 @@ export function registerAuthLoginApp(server: McpServer) {
     {
       title: "open secure managed-auth login",
       description:
-        'open KERNEL\'s secure interactive login panel so the user can enter credentials and mfa without exposing them to the conversation. this is for organizations that already use managed auth connections: if manage_auth_connections list with no filters returns none, don\'t create one; sign in with a vault credential instead: manage_vault_credentials, then manage_vault_items fill, then save the browser to a profile. use this when a user directly asks to log in/sign in, or after a protected browser task discovers authentication is needed and the user consents. a direct request to log in is already consent; do not ask again. first list manage_auth_connections for the exact domain across all pages. reuse an authenticated connection, ask the user to choose only when multiple relevant accounts exist, or call this tool with mode="reauth" and connection_id for an existing connection that needs authentication. if the organization uses connections but has none for this site, call with mode="new_login", domain, and a concise stable profile_name derived from the service (for example "hacker-news") unless the user supplied one; do not ask solely for a profile name. replay recording and default operational browser telemetry are enabled unless explicitly disabled with record_session=false or browser.telemetry={enabled:false}. this launcher never creates or starts a flow—the app does that only after the user clicks continue. immediately follow the returned next_action, repeat its read-only wait while pending, then resume the original task using the authenticated profile_name. never ask for passwords, credentials, otps, or mfa values in chat.',
+        'open KERNEL\'s secure interactive login panel so the user can enter credentials and mfa without exposing them to the conversation. for a site with no connection, default to a vault credential (see manage_auth_connections). use this when a user directly asks to log in/sign in, or after a protected browser task discovers authentication is needed and the user consents. a direct request to log in is already consent; do not ask again. first list manage_auth_connections for the exact domain across all pages. reuse an authenticated connection, ask the user to choose only when multiple relevant accounts exist, or call this tool with mode="reauth" and connection_id for an existing connection that needs authentication. to create a connection for this site, call with mode="new_login", domain, and a concise stable profile_name derived from the service (for example "hacker-news") unless the user supplied one; do not ask solely for a profile name. replay recording and default operational browser telemetry are enabled unless explicitly disabled with record_session=false or browser.telemetry={enabled:false}. this launcher never creates or starts a flow—the app does that only after the user clicks continue. immediately follow the returned next_action, repeat its read-only wait while pending, then resume the original task using the authenticated profile_name. never ask for passwords, credentials, otps, or mfa values in chat.',
       inputSchema: authLoginInputSchema("open_auth_login"),
       annotations: {
         readOnlyHint: false,
@@ -238,6 +239,15 @@ export function registerAuthLoginApp(server: McpServer) {
       const validationError = validateAuthLoginInput(input);
       if (validationError) return errorResponse(`error: ${validationError}`);
       const client = createKernelClient(ctx.http.authInfo.token, project);
+
+      if (
+        input.mode === "new_login" &&
+        (await managedAuthCreateBlocked(client))
+      ) {
+        return errorResponse(
+          "error: this organization can't create managed auth connections [code: managed_auth_create_not_enabled]. do not retry or wait for a login. sign in with a vault credential instead: manage_vault_credentials, then manage_vault_items fill, then save the browser to a profile.",
+        );
+      }
 
       try {
         const reauthConnection =

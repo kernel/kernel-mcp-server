@@ -271,6 +271,46 @@ describe("managed-auth MCP App registration", () => {
     expect(ok.isError).toBeUndefined();
   });
 
+  test.each([
+    [{ managed_auth_create: { enabled: false } }, true],
+    [{ managed_auth_create: { enabled: true } }, undefined],
+    [{}, undefined],
+    [null, undefined],
+  ])(
+    "open_auth_login sends a blocked organization to vault credentials (%j)",
+    async (features, isError) => {
+      const paths: string[] = [];
+      kernelClientMock.factory = () => ({
+        get: async (path: string) => {
+          paths.push(path);
+          if (!features) throw new Error("unavailable");
+          return { features };
+        },
+      });
+      try {
+        const { tools } = captureRegistration();
+        const result = await tools
+          .get("open_auth_login")!
+          .handler(
+            { mode: "new_login", domain: "example.com", profile_name: "work" },
+            projectScopedExtra("proj_test", "unused-api-key"),
+          );
+        expect(paths).toEqual(["/org/entitlements"]);
+        expect(result.isError).toBe(isError);
+        if (isError) {
+          expect(result.content[0].text).toContain("manage_vault_credentials");
+          expect(result.structuredContent).toBeUndefined();
+        } else {
+          expect(result.structuredContent.next_action.arguments.action).toBe(
+            "wait",
+          );
+        }
+      } finally {
+        resetKernelClientFactory();
+      }
+    },
+  );
+
   test("app-only tools fail closed on hosts without MCP Apps support", async () => {
     const { tools } = captureRegistration({ appsSupport: false });
     const result = await tools
