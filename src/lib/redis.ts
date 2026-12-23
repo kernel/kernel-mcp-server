@@ -34,7 +34,6 @@ const reconnectStrategy = (retries: number) => {
   return Math.min(500 + retries * 100, 2000);
 };
 
-// Connect on first use; client.isReady is the source of truth for connection state
 let connectPromise: Promise<void> | null = null;
 
 const client = createClient({
@@ -57,10 +56,6 @@ client.on("error", (err) => {
   console.error("Redis Client Error", err);
 });
 
-// node-redis leaves the socket flagged open after a connect fully fails or a
-// command stalls, so a plain reconnect would throw "Socket already opened".
-// Tear the client down to a known-clean state; destroy() throws when the socket
-// is already closed, which is exactly the state we want, so ignore that.
 function resetClient(): void {
   if (client.isOpen) {
     try {
@@ -70,10 +65,10 @@ function resetClient(): void {
 }
 
 async function ensureConnected(): Promise<void> {
-  if (client.isReady) return;
-  // A single in-flight connect is shared so concurrent callers don't each open
-  // (and later tear down) the singleton socket out from under one another.
   if (connectPromise) return await connectPromise;
+  // An open but not yet ready socket is reconnecting automatically. node-redis
+  // queues commands until ready; destroying it here would race that reconnect.
+  if (client.isOpen) return;
   connectPromise = openConnection().finally(() => {
     connectPromise = null;
   });
@@ -81,10 +76,6 @@ async function ensureConnected(): Promise<void> {
 }
 
 async function openConnection(): Promise<void> {
-  // A prior failed connect leaves the socket flagged open; clear it first so
-  // connect() doesn't throw "Socket already opened". connect() bounds itself via
-  // connectTimeout and reconnectStrategy, so no external deadline is needed.
-  if (client.isOpen) resetClient();
   try {
     await client.connect();
   } catch (err) {
@@ -420,16 +411,18 @@ async function withTimeout<T>(operation: () => Promise<T>): Promise<T> {
 }
 
 async function withReconnect<T>(operation: () => Promise<T>): Promise<T> {
+  const epoch = client.socketEpoch;
   try {
     return await withTimeout(operation);
   } catch (err) {
-    // A timed-out command leaves a stalled socket that still reports ready, so
-    // reset before retrying to force a fresh connection rather than reusing it.
     if (
       isTransientSocketError(err) ||
       err instanceof RedisCommandTimeoutError
     ) {
-      resetClient();
+      // Reset a stalled socket, never a reconnect or a newer connection.
+      if (client.isReady && client.socketEpoch === epoch) {
+        resetClient();
+      }
       await ensureConnected();
       return await withTimeout(operation);
     }

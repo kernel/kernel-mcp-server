@@ -42,3 +42,18 @@ for (const stage of ["before write", "after write"]) {
     }
   });
 }
+
+test("concurrent claims recover together after Redis closes the connection", async () => {
+  const jti = randomUUID();
+  const claim = () => claimDpopProof(resource, jkt, jti);
+  await claimDpopProof(resource, jkt, randomUUID());
+  const epoch = redisClient.socketEpoch;
+  // Pipeline the claims behind QUIT so Redis drops all their replies together.
+  const quit = redisClient.sendCommand(["QUIT"]);
+  const results = await Promise.all(Array.from({ length: 8 }, claim));
+  await quit;
+  expect(results.filter(Boolean)).toHaveLength(1);
+  expect(redisClient.socketEpoch).toBe(epoch + 1);
+  expect(await claim()).toBe(false);
+  expect(await claimDpopProof(resource, jkt, randomUUID())).toBe(true);
+});
