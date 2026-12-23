@@ -1,3 +1,4 @@
+import { APIError } from "@onkernel/sdk";
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
 import { browserChallengeHandlingSchema } from "@/lib/mcp/browser-config";
@@ -27,7 +28,11 @@ import {
   recordNewLoginFailure,
 } from "@/lib/mcp/tools/managed-auth-start-failure";
 import { managedAuthBrowserTelemetrySchema } from "@/lib/mcp/tools/managed-auth-telemetry";
-import { errorResponse, throwToolError } from "@/lib/mcp/responses";
+import {
+  apiErrorCode,
+  errorResponse,
+  throwToolError,
+} from "@/lib/mcp/responses";
 import { scopeChallengeOf } from "@/lib/scope-challenge";
 import {
   DEPRECATED_TOOL_PARAMS,
@@ -185,6 +190,18 @@ function throwIfScopeChallenged(tool: string, mode: string, error: unknown) {
   if (scopeChallengeOf(error)) {
     throwToolError(tool, mode, error, undefined, SCOPE_CHALLENGE_MESSAGE);
   }
+}
+
+// A denial without a challenge is one that signing in again cannot fix.
+function permissionError(error: unknown): AuthLoginStartError | null {
+  return error instanceof APIError &&
+    apiErrorCode(error) === "insufficient_scope" &&
+    !scopeChallengeOf(error)
+    ? new AuthLoginStartError(
+        "this mcp connection doesn't have permission to start this login. close the panel and sign in with a credential from your vault instead.",
+        "insufficient_scope",
+      )
+    : null;
 }
 
 export function registerAuthLoginApp(server: McpServer) {
@@ -401,7 +418,8 @@ export function registerAuthLoginApp(server: McpServer) {
           },
         };
       } catch (error) {
-        const startError = error instanceof AuthLoginStartError ? error : null;
+        const startError =
+          error instanceof AuthLoginStartError ? error : permissionError(error);
         const message =
           startError?.safeMessage ??
           "managed authentication could not start. close the panel and retry.";

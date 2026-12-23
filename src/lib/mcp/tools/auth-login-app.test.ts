@@ -341,12 +341,21 @@ describe("managed-auth MCP App registration", () => {
       return ctx;
     };
 
+    const unauthenticated = {
+      id: "conn_1",
+      domain: "example.com",
+      profile_name: "work",
+      status: "NEEDS_AUTH",
+    };
+
     function setUp({
       entitlementsError,
       createError,
+      loginError,
     }: {
       entitlementsError: Error;
-      createError: Error;
+      createError?: Error;
+      loginError?: Error;
     }) {
       const calls = { entitlements: 0, create: 0 };
       kernelClientMock.factory = () => ({
@@ -358,10 +367,16 @@ describe("managed-auth MCP App registration", () => {
           connections: {
             create: async () => {
               calls.create++;
-              throw createError;
+              if (createError) throw createError;
+              return unauthenticated;
             },
+            login: async () => {
+              throw loginError;
+            },
+            timeline: async () => ({ getPaginatedItems: () => [] }),
             list: async () => ({
-              getPaginatedItems: () => [],
+              getPaginatedItems: () =>
+                calls.create && !createError ? [unauthenticated] : [],
               hasNextPage: () => false,
             }),
           },
@@ -481,6 +496,27 @@ describe("managed-auth MCP App registration", () => {
         expect(JSON.stringify(ended)).not.toContain("upstream detail");
       },
     );
+
+    test("does not offer another try when login is denied after create", async () => {
+      const { tools } = setUp({
+        entitlementsError: forbidden("insufficient_scope"),
+        loginError: forbidden("insufficient_scope"),
+      });
+      const opened = await tools
+        .get("open_auth_login")!
+        .handler(login, as("token_1"));
+      await tools.get("begin_auth_login")!.handler(login, as("token_1"));
+      const { tool, arguments: waitArguments } =
+        opened.structuredContent.next_action;
+      const ended = await tools
+        .get(tool)!
+        .handler({ ...waitArguments, wait_seconds: 0 }, as("token_1"));
+      expect(ended.structuredContent.state).toBe("failed");
+      expect(ended.structuredContent.start_failure.code).toBe(
+        "insufficient_scope",
+      );
+      expect(ended.structuredContent.instruction).toContain("don't retry");
+    });
 
     test("ends a wait that is already polling", async () => {
       const { tools } = setUp({

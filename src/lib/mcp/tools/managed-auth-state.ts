@@ -517,18 +517,13 @@ export async function beginAuthLogin(
     } catch (error) {
       const storageNote = authConnectionCreateStorageNote(error);
       if (storageNote) throw new AuthLoginStartError(storageNote);
-      const code = error instanceof APIError ? apiErrorCode(error) : undefined;
-      if (code === MANAGED_AUTH_CREATE_NOT_ENABLED) {
+      if (
+        error instanceof APIError &&
+        apiErrorCode(error) === MANAGED_AUTH_CREATE_NOT_ENABLED
+      ) {
         throw new AuthLoginStartError(
           "this organization can't create hosted login agent connections. close the panel and sign in with a credential from your vault instead.",
-          code,
-        );
-      }
-      // A denial that signing in again can fix keeps its challenge.
-      if (code === "insufficient_scope" && !scopeChallengeOf(error)) {
-        throw new AuthLoginStartError(
-          "this mcp connection doesn't have permission to create hosted login agent connections. close the panel and sign in with a credential from your vault instead.",
-          code,
+          MANAGED_AUTH_CREATE_NOT_ENABLED,
         );
       }
       const existingId = conflictExistingId(error);
