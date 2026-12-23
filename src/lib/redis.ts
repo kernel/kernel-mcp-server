@@ -1,5 +1,5 @@
 import { createClient } from "redis";
-import { createHmac } from "crypto";
+import { createHash, createHmac } from "crypto";
 import { mcpAppsMarkerKey } from "@/lib/mcp-apps-marker";
 import {
   type OAuthAuthorizationContext,
@@ -186,6 +186,30 @@ export async function getAuthorizationContextForClientId({
 }
 
 export { client as redisClient };
+
+// Never retry an ambiguous SET NX: the first command may have succeeded.
+export async function claimDpopProof(
+  resource: string,
+  jkt: string,
+  jti: string,
+): Promise<boolean> {
+  const digest = createHash("sha256")
+    .update(JSON.stringify([resource, jkt, jti]))
+    .digest("hex");
+  await ensureConnected();
+  try {
+    const result = await withTimeout(() =>
+      client.set(`mcp-dpop:${digest}`, "1", {
+        condition: "NX",
+        expiration: { type: "EX", value: 180 },
+      }),
+    );
+    return result === "OK";
+  } catch (error) {
+    if (error instanceof RedisCommandTimeoutError) resetClient();
+    throw error;
+  }
+}
 
 // Exchanged native OAuth tokens. The key is an HMAC of the incoming token's
 // cache identity and the value is ciphertext only its bearer can open; see

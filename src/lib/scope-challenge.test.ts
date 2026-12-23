@@ -3,8 +3,8 @@ import { APIError } from "@onkernel/sdk";
 import { describe, expect, test } from "bun:test";
 
 import {
-  bearerChallenge,
-  mcpScopeChallenge,
+  authChallenge,
+  mcpScopeChallenges,
   scopeChallengeOf,
 } from "@/lib/scope-challenge";
 
@@ -69,7 +69,8 @@ describe("scopeChallengeOf", () => {
 describe("challenges this server sends", () => {
   test("share one format for 401 and 403", () => {
     expect(
-      bearerChallenge({
+      authChallenge({
+        scheme: "Bearer",
         error: "invalid_token",
         description: "Missing or invalid access token",
         resourceMetadataUrl: RESOURCE_METADATA,
@@ -78,21 +79,23 @@ describe("challenges this server sends", () => {
       `Bearer realm="OAuth", error="invalid_token", resource_metadata="${RESOURCE_METADATA}", error_description="Missing or invalid access token"`,
     );
     expect(
-      mcpScopeChallenge(
+      mcpScopeChallenges(
         {
           scope: "browsers:use profiles:create",
           description: "Sign in again and grant profiles:create",
         },
         RESOURCE_METADATA,
+        false,
       ),
-    ).toBe(
+    ).toEqual([
       `Bearer realm="OAuth", error="insufficient_scope", scope="browsers:use profiles:create", resource_metadata="${RESOURCE_METADATA}", error_description="Sign in again and grant profiles:create"`,
-    );
+    ]);
   });
 
   test("keep quoted values well formed", () => {
     expect(
-      bearerChallenge({
+      authChallenge({
+        scheme: "Bearer",
         error: "invalid_token",
         description: 'a "quoted" \\ value',
         resourceMetadataUrl: RESOURCE_METADATA,

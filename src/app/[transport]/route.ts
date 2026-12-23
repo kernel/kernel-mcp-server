@@ -9,10 +9,12 @@ import { after, NextRequest } from "next/server";
 import { isValidJwtFormat } from "@/lib/auth-utils";
 import {
   authenticateNativeOAuth,
+  dpopResource,
+  hasDpopBinding,
   isNativeOAuthCredential,
 } from "@/lib/native-oauth";
 import { oauthResourceMetadataUrl } from "@/lib/oauth-discovery";
-import { bearerChallenge, mcpScopeChallenge } from "@/lib/scope-challenge";
+import { authChallenge, mcpScopeChallenges } from "@/lib/scope-challenge";
 import { returnScopeChallenges } from "@/lib/mcp/scope-challenge-results";
 import {
   captureMcpConnectionScopeFailure,
@@ -47,8 +49,8 @@ export async function OPTIONS(_req: NextRequest): Promise<Response> {
     headers: {
       "Access-Control-Allow-Origin": "*",
       "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-      "Access-Control-Allow-Headers": `Content-Type, Authorization, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, ${MCP_SESSION_HEADER}`,
-      "Access-Control-Expose-Headers": `${MCP_SESSION_HEADER}, WWW-Authenticate`,
+      "Access-Control-Allow-Headers": `Content-Type, Authorization, DPoP, Accept, MCP-Protocol-Version, Mcp-Method, Mcp-Name, ${MCP_SESSION_HEADER}`,
+      "Access-Control-Expose-Headers": `${MCP_SESSION_HEADER}, WWW-Authenticate, DPoP-Nonce`,
     },
   });
 }
@@ -68,7 +70,7 @@ const CORS_HEADERS = {
   "Content-Type": "application/json",
   "Access-Control-Allow-Origin": "*",
   "Access-Control-Allow-Methods": "GET, POST, OPTIONS",
-  "Access-Control-Allow-Headers": "Content-Type, Authorization",
+  "Access-Control-Allow-Headers": "Content-Type, Authorization, DPoP",
 };
 
 async function requestRequiresMcpEntitlements(req: Request): Promise<boolean> {
@@ -127,18 +129,36 @@ function errorResponse(
   );
 }
 
-// Helper function to create authentication error response
 function createAuthErrorResponse(
   req: Request,
   error: string = "invalid_token",
   description: string = "Missing or invalid access token",
+  nonce?: string,
 ): Response {
+  const authorization = req.headers.get("Authorization");
+  const dpop = !!dpopResource();
+  const attemptedDpop = dpop && /^DPoP /i.test(authorization ?? "");
+  const metadata = oauthResourceMetadataUrl(req, dpop);
+  const challenges = [];
+  if (!attemptedDpop)
+    challenges.push(
+      authChallenge({
+        scheme: "Bearer",
+        resourceMetadataUrl: metadata,
+        ...(!dpop || authorization ? { error, description } : {}),
+      }),
+    );
+  if (dpop)
+    challenges.push(
+      authChallenge({
+        scheme: "DPoP",
+        resourceMetadataUrl: metadata,
+        ...(attemptedDpop ? { error, description } : {}),
+      }),
+    );
   return errorResponse(401, error, description, {
-    "WWW-Authenticate": bearerChallenge({
-      error,
-      description,
-      resourceMetadataUrl: oauthResourceMetadataUrl(req),
-    }),
+    "WWW-Authenticate": challenges.join(", "),
+    ...(nonce ? { "DPoP-Nonce": nonce, "Cache-Control": "no-store" } : {}),
   });
 }
 
@@ -155,7 +175,8 @@ export function connectionScopeFailureResponse(
   }
   if (failure.status === "rejected") {
     switch (failure.statusCode) {
-      case 403:
+      case 403: {
+        const dpop = !!dpopResource();
         // Only a refusal that signing in again can fix carries a challenge;
         // any other would send the client through consent in a loop.
         return errorResponse(
@@ -164,16 +185,18 @@ export function connectionScopeFailureResponse(
           failure.description,
           failure.challenge
             ? {
-                "WWW-Authenticate": mcpScopeChallenge(
+                "WWW-Authenticate": mcpScopeChallenges(
                   {
                     scope: failure.challenge.scope,
                     description: failure.description,
                   },
-                  oauthResourceMetadataUrl(req),
-                ),
+                  oauthResourceMetadataUrl(req, dpop),
+                  dpop,
+                ).join(", "),
               }
             : {},
         );
+      }
       case 404:
         return errorResponse(
           404,
@@ -201,7 +224,7 @@ const handler = createMcpHandler(({ authInfo }) => {
     { name, version },
     { instructions: MCP_SERVER_INSTRUCTIONS },
   );
-  returnScopeChallenges(server);
+  returnScopeChallenges(server, !!dpopResource());
   instrumentMcpAnalytics(server);
   registerMcpCapabilities(server, {
     mcpApps: authInfo?.extra?.mcpApps === true,
@@ -303,6 +326,9 @@ async function handleMcpRequestWithIdentity({
     observeConnection && isMcpAnalyticsEnabled()
       ? connectionAnalyticsFromContext(connectionContext, credentialType)
       : null;
+  // Pass only the exchanged credential in authInfo, not the client proof.
+  req.headers.delete("DPoP");
+  if (credentialType === "native_oauth") req.headers.delete("Authorization");
   return handler.fetch(req, {
     authInfo: {
       token,
@@ -351,20 +377,24 @@ async function handleAuthenticatedRequest(
   transportSessionId: string | null = null,
   observeConnection = false,
 ): Promise<Response> {
-  const authHeader = req.headers.get("Authorization");
-  const token = authHeader?.startsWith("Bearer ")
-    ? authHeader.substring(7).trim()
-    : null;
-  if (!token) {
-    return createAuthErrorResponse(
-      req,
-      "invalid_token",
-      "Missing or invalid access token",
-    );
-  }
-
+  const authorization = req.headers.get("Authorization") ?? "";
+  const match = /^(Bearer|DPoP) +([^,\s]+)$/i.exec(authorization);
+  if (!match) return createAuthErrorResponse(req);
+  const token = match[2];
+  const dpop = match[1].toLowerCase() === "dpop";
+  if (dpop && !/^[\w.-]+$/.test(token)) return createAuthErrorResponse(req);
   if (isNativeOAuthCredential(token)) {
-    const native = await authenticateNativeOAuth(token);
+    const native = await authenticateNativeOAuth(token, dpop ? req : undefined);
+    if (native.status === "proof_error") {
+      if (native.error === "use_dpop_nonce")
+        return createAuthErrorResponse(
+          req,
+          native.error,
+          "Resource server requires nonce in DPoP proof",
+          native.nonce,
+        );
+      return createAuthErrorResponse(req, native.error, "Invalid DPoP proof");
+    }
     if (native.status !== "ok")
       return refuseConnection(req, "authentication", "native_oauth", native);
     const { credential } = native;
@@ -374,7 +404,7 @@ async function handleAuthenticatedRequest(
     const actions = credential.scopes.filter((scope) => scope.includes(":"));
     // The exchanged token rotates; identity is the verified subject, and the
     // request ends when the exchanged token does, streams included.
-    return await handleMcpRequestWithIdentity({
+    const response = await handleMcpRequestWithIdentity({
       req: new NextRequest(req, {
         signal: AbortSignal.any([
           req.signal,
@@ -398,7 +428,14 @@ async function handleAuthenticatedRequest(
       entitlementsCacheCredential: credential.grantId,
       observeConnection,
     });
+    if (native.nonce && response.ok) {
+      response.headers.set("DPoP-Nonce", native.nonce);
+      response.headers.set("Cache-Control", "no-store");
+    }
+    return response;
   }
+
+  if (dpop) return createAuthErrorResponse(req);
 
   if (!isValidJwtFormat(token)) {
     return await handleKernelCredentialRequest({
@@ -408,6 +445,8 @@ async function handleAuthenticatedRequest(
       observeConnection,
     });
   }
+
+  if (hasDpopBinding(token)) return createAuthErrorResponse(req);
 
   let userId: string;
   try {
@@ -457,7 +496,7 @@ function withCors(response: Response): Response {
   headers.set("Access-Control-Allow-Origin", "*");
   headers.set(
     "Access-Control-Expose-Headers",
-    `${MCP_SESSION_HEADER}, WWW-Authenticate`,
+    `${MCP_SESSION_HEADER}, WWW-Authenticate, DPoP-Nonce`,
   );
   return new Response(response.body, {
     status: response.status,
