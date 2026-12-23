@@ -1,6 +1,8 @@
+import { APIError } from "@onkernel/sdk";
 import { challengeHandlingError } from "@/lib/mcp/browser-config";
 import type { KernelClient } from "@/lib/mcp/kernel-client";
 import { authConnectionCreateStorageNote } from "@/lib/mcp/profile-storage";
+import { apiErrorCode } from "@/lib/mcp/responses";
 import type {
   LoginResponse,
   ManagedAuth,
@@ -487,6 +489,14 @@ export async function beginAuthLogin(
     } catch (error) {
       const storageNote = authConnectionCreateStorageNote(error);
       if (storageNote) throw new AuthLoginStartError(storageNote);
+      if (
+        error instanceof APIError &&
+        apiErrorCode(error) === "managed_auth_create_not_enabled"
+      ) {
+        throw new AuthLoginStartError(
+          "this organization can't create managed auth connections. close the panel and sign in with a credential from your vault instead.",
+        );
+      }
       const existingId = conflictExistingId(error);
       if (!existingId) throw error;
       connection = await client.auth.connections.retrieve(existingId);

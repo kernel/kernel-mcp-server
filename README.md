@@ -446,6 +446,8 @@ Returns: the REPL ID, ordered text output, and screenshot. Later browser_repl ca
 
 ### Use managed authentication for a protected site
 
+For new setups, sign in with a vault credential (`manage_vault_credentials`, then `manage_vault_items` fill) and save the browser to a profile. The steps below are for organizations that already use managed auth connections.
+
 1. Call `manage_auth_connections` with `action: "list"` and the exact `domain_filter`.
 2. Fetch all pages. Reuse an authenticated connection; ask only when multiple relevant accounts match.
 3. A direct request to log in is consent. If authentication is discovered incidentally, ask before opening the App.
