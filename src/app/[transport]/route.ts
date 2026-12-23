@@ -55,8 +55,7 @@ export async function OPTIONS(_req: NextRequest): Promise<Response> {
   });
 }
 
-const ENTITLEMENT_GATED_TOOLS = new Set([
-  "web_search",
+const VAULT_TOOLS = new Set([
   "manage_vaults",
   "manage_vault_wallets",
   "manage_vault_cards",
@@ -73,7 +72,10 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, DPoP",
 };
 
-async function requestRequiresMcpEntitlements(req: Request): Promise<boolean> {
+async function requestRequiresMcpEntitlements(
+  req: Request,
+  vaultsAvailable: boolean | undefined,
+): Promise<boolean> {
   if (req.method !== "POST") return false;
   const payload = (await req
     .clone()
@@ -86,7 +88,8 @@ async function requestRequiresMcpEntitlements(req: Request): Promise<boolean> {
   return (
     payload?.method === "tools/call" &&
     typeof payload.params?.name === "string" &&
-    ENTITLEMENT_GATED_TOOLS.has(payload.params.name)
+    (payload.params.name === "web_search" ||
+      (vaultsAvailable === undefined && VAULT_TOOLS.has(payload.params.name)))
   );
 }
 
@@ -306,8 +309,13 @@ async function handleMcpRequestWithIdentity({
   ]);
   if (connection.status !== "ok")
     return refuseConnection(req, "scope", credentialType, connection);
-  // Resolve entitlements only for tool discovery and gated tool calls.
-  const entitlements = (await requestRequiresMcpEntitlements(req))
+  // Older APIs report only the organization feature, not credential access.
+  const vaultsAvailable =
+    connection.context.authContext.authorization.vaults_available;
+  const entitlements = (await requestRequiresMcpEntitlements(
+    req,
+    vaultsAvailable,
+  ))
     ? await resolveMcpEntitlements({
         token,
         signal: req.signal,
@@ -319,7 +327,7 @@ async function handleMcpRequestWithIdentity({
         ].join("\0"),
       })
     : { vaults: false, search: false };
-  const { vaults } = entitlements;
+  const vaults = vaultsAvailable ?? entitlements.vaults;
   const search = mcpToolsetEnabledByConfig("search") && entitlements.search;
   const connectionContext = connection.context;
   const connectionAnalytics =
