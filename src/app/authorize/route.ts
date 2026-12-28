@@ -102,16 +102,65 @@ const authorizeDependencies: AuthorizeDependencies = {
   requireProject: requireActiveOAuthProject,
 };
 
-export async function authorizeRequest(
+export function authorizeRequest(request: NextRequest): NextResponse {
+  const searchParams = request.nextUrl.searchParams;
+  if (!searchParams.get("client_id")) {
+    return errorResponse(
+      "invalid_request",
+      "Missing required parameter: client_id",
+    );
+  }
+
+  // The organization and scope are never read from the link: whoever built it
+  // would be choosing what the user grants. Only the picker can submit them.
+  const selectOrgUrl = new URL("/select-org", request.nextUrl.origin);
+  searchParams.forEach((value, key) => {
+    if (!INTERNAL_AUTHORIZATION_PARAMS.has(key)) {
+      selectOrgUrl.searchParams.set(key, value);
+    }
+  });
+  return NextResponse.redirect(selectOrgUrl);
+}
+
+interface AuthorizeSelectionBody {
+  query?: unknown;
+  org_id?: unknown;
+  access_scope?: unknown;
+  project_id?: unknown;
+}
+
+function optionalString(value: unknown): string | null {
+  return typeof value === "string" && value ? value : null;
+}
+
+// Receives the picker's choice and returns the provider URL to continue at.
+// JSON only, so a form on another site cannot submit it for a signed-in user.
+export async function authorizeSelectionRequest(
   request: NextRequest,
   dependencies: AuthorizeDependencies = authorizeDependencies,
 ): Promise<NextResponse> {
-  const searchParams = request.nextUrl.searchParams;
+  const fetchSite = request.headers.get("sec-fetch-site");
+  if (
+    (fetchSite && fetchSite !== "same-origin") ||
+    !request.headers.get("content-type")?.includes("application/json")
+  ) {
+    return errorResponse("invalid_request", "Unsupported request");
+  }
+
+  let body: AuthorizeSelectionBody;
+  try {
+    body = (await request.json()) as AuthorizeSelectionBody;
+  } catch {
+    return errorResponse("invalid_request", "Invalid JSON body");
+  }
+
+  const searchParams = new URLSearchParams(optionalString(body.query) ?? "");
+  INTERNAL_AUTHORIZATION_PARAMS.forEach((key) => searchParams.delete(key));
   const clientId = searchParams.get("client_id");
-  const selectedOrgId = searchParams.get("org_id");
+  const selectedOrgId = optionalString(body.org_id);
   const originalState = searchParams.get("state");
-  const accessScope = searchParams.get("access_scope");
-  const projectId = searchParams.get("project_id");
+  const accessScope = optionalString(body.access_scope);
+  const projectId = optionalString(body.project_id);
   const codeChallenge = searchParams.get("code_challenge");
   const codeChallengeMethod = searchParams.get("code_challenge_method");
 
@@ -121,13 +170,11 @@ export async function authorizeRequest(
       "Missing required parameter: client_id",
     );
   }
-
   if (!selectedOrgId) {
-    const selectOrgUrl = new URL("/select-org", request.nextUrl.origin);
-    searchParams.forEach((value, key) => {
-      selectOrgUrl.searchParams.set(key, value);
-    });
-    return NextResponse.redirect(selectOrgUrl);
+    return errorResponse(
+      "invalid_request",
+      "Missing required parameter: org_id",
+    );
   }
 
   const clerkDomain = process.env.NEXT_PUBLIC_CLERK_DOMAIN;
@@ -245,15 +292,13 @@ export async function authorizeRequest(
 
   const clerkAuthUrl = new URL(`https://${clerkDomain}/oauth/authorize`);
   searchParams.forEach((value, key) => {
-    if (!INTERNAL_AUTHORIZATION_PARAMS.has(key)) {
-      clerkAuthUrl.searchParams.set(key, value);
-    }
+    clerkAuthUrl.searchParams.set(key, value);
   });
   if (state) clerkAuthUrl.searchParams.set("state", state);
 
-  return NextResponse.redirect(clerkAuthUrl);
+  return NextResponse.json({ redirect_url: clerkAuthUrl.toString() });
 }
 
-export async function GET(request: NextRequest): Promise<NextResponse> {
+export function GET(request: NextRequest): NextResponse {
   return authorizeRequest(request);
 }

@@ -12,7 +12,7 @@ process.env.KERNEL_CLI_DEV_CLIENT_ID ??= "cli_dev";
 process.env.NEXT_PUBLIC_CLERK_DOMAIN ??= "clerk.example.test";
 process.env.CLERK_SECRET_KEY ??= "clerk-secret";
 
-const { authorizeRequest } = await import("@/app/authorize/route");
+const { authorizeSelectionRequest } = await import("@/app/authorize/route");
 const { registerRequest } = await import("@/app/register/route");
 const { tokenRequest } = await import("@/app/token/route");
 const { deriveS256CodeChallenge } = await import("@/lib/oauth-context");
@@ -233,16 +233,25 @@ export function createFixture(contract: OAuthClientConformanceContract) {
       state,
       code_challenge: CODE_CHALLENGE,
       code_challenge_method: contract.codeChallengeMethod,
-      org_id: "org_1",
-      access_scope: accessScope,
-      ...(accessScope === "project" ? { project_id: "project_1" } : {}),
     });
-    const response = await authorizeRequest(
-      new NextRequest(`https://auth.example.test/authorize?${params}`),
+    const response = await authorizeSelectionRequest(
+      new NextRequest("https://auth.example.test/select-org/authorize", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({
+          query: params.toString(),
+          org_id: "org_1",
+          access_scope: accessScope,
+          ...(accessScope === "project" ? { project_id: "project_1" } : {}),
+        }),
+      }),
       authorizeDependencies,
     );
-    expect(response.status).toBe(307);
-    const providerUrl = new URL(response.headers.get("location")!);
+    expect(response.status).toBe(200);
+    const { redirect_url } = (await response.json()) as {
+      redirect_url: string;
+    };
+    const providerUrl = new URL(redirect_url);
     expect(providerUrl.searchParams.get("state")).toBe(state);
     expect(providerUrl.searchParams.get("redirect_uri")).toBe(
       contract.redirectUri,
