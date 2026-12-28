@@ -1160,7 +1160,13 @@ describe("connection scope failures through the handler", () => {
 });
 
 describe("capability routing", () => {
-  function installKernelResponses(entitlements: (token: string) => Response) {
+  function installKernelResponses(
+    entitlements: (token: string) => Response,
+    availability?: (token: string) => {
+      vaults_available?: boolean;
+      search_available?: boolean;
+    },
+  ) {
     const paths: string[] = [];
     defaultMcpDependencies.createKernelClient = (token) =>
       new Kernel({
@@ -1180,8 +1186,9 @@ describe("capability routing", () => {
               principal: { type: "api_key", id: "key_test" },
               organization: { id: token === "sk_allowed" ? "org_a" : "org_b" },
               authorization: {
-                credential_scope: { project_id: null },
-                effective_scope: { project_id: null },
+                ...availability?.(token),
+                credential_scope: { project_id: "proj_123" },
+                effective_scope: { project_id: "proj_123" },
               },
             });
           if (path === "/org/entitlements") return entitlements(token);
@@ -1213,6 +1220,85 @@ describe("capability routing", () => {
     const event = text.split("\n").find((line) => line.startsWith("data: "));
     return JSON.parse(event ? event.slice(6) : text);
   }
+
+  async function toolNames(token: string): Promise<string[]> {
+    const listed = await call("tools/list", token);
+    return listed.result.tools.map((tool: { name: string }) => tool.name);
+  }
+
+  test("discovers and calls scoped tools without reading organization entitlements", async () => {
+    const paths = installKernelResponses(
+      () => Response.json({}, { status: 403 }),
+      (token) => ({
+        vaults_available: token === "sk_vault",
+        search_available: token === "sk_search",
+      }),
+    );
+    const vault = await toolNames("sk_vault");
+    const search = await toolNames("sk_search");
+    const isVault = (name: string) => name.startsWith("manage_vault");
+    expect(vault.filter(isVault)).toHaveLength(7);
+    expect(vault).not.toContain("web_search");
+    expect(search.filter(isVault)).toHaveLength(0);
+    expect(search).toContain("web_search");
+
+    const list = await call("tools/call", "sk_vault", {
+      name: "manage_vaults",
+      arguments: { action: "list" },
+    });
+    const providers = await call("tools/call", "sk_search", {
+      name: "web_search",
+      arguments: { action: "providers" },
+    });
+    expect(list.result.isError).not.toBe(true);
+    expect(providers.result.isError).not.toBe(true);
+    expect(paths).toContain("/vaults");
+    expect(paths).toContain("/search/providers");
+    expect(paths).not.toContain("/org/entitlements");
+  });
+
+  test("falls back only for missing fields, never overriding an explicit denial", async () => {
+    const paths = installKernelResponses(
+      () =>
+        Response.json({
+          features: { vaults: { enabled: true }, search: { enabled: true } },
+        }),
+      (token) =>
+        token === "sk_no_search"
+          ? { search_available: false }
+          : { vaults_available: false },
+    );
+    const vault = await toolNames("sk_no_search");
+    const search = await toolNames("sk_no_vaults");
+    expect(vault).toContain("manage_vaults");
+    expect(vault).not.toContain("web_search");
+    expect(search).toContain("web_search");
+    expect(search).not.toContain("manage_vaults");
+    expect(paths.filter((path) => path === "/org/entitlements")).toHaveLength(
+      2,
+    );
+  });
+
+  test("a failed fallback does not hide a tool the credential can use", async () => {
+    const paths = installKernelResponses(
+      () => Response.json({}, { status: 403 }),
+      () => ({ search_available: true }),
+    );
+    const names = await toolNames("sk_search");
+    expect(names).toContain("web_search");
+    expect(names).not.toContain("manage_vaults");
+    const providers = await call("tools/call", "sk_search", {
+      name: "web_search",
+      arguments: { action: "providers" },
+    });
+    expect(providers.result.isError).not.toBe(true);
+    expect(paths).toEqual([
+      "/auth/context",
+      "/org/entitlements",
+      "/auth/context",
+      "/search/providers",
+    ]);
+  });
 
   test("caches entitlement-gated tools per credential and MCP connection", async () => {
     let enabled = true;

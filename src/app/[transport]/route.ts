@@ -26,6 +26,7 @@ import {
 import {
   connectionAnalyticsFromContext,
   resolveMcpConnectionContext,
+  type McpConnectionContext,
   type McpConnectionContextFailure,
   type McpCredentialType,
 } from "@/lib/mcp/auth-context";
@@ -55,8 +56,7 @@ export async function OPTIONS(_req: NextRequest): Promise<Response> {
   });
 }
 
-const ENTITLEMENT_GATED_TOOLS = new Set([
-  "web_search",
+const VAULT_TOOLS = new Set([
   "manage_vaults",
   "manage_vault_wallets",
   "manage_vault_cards",
@@ -73,8 +73,14 @@ const CORS_HEADERS = {
   "Access-Control-Allow-Headers": "Content-Type, Authorization, DPoP",
 };
 
-async function requestRequiresMcpEntitlements(req: Request): Promise<boolean> {
+async function requestRequiresMcpEntitlements(
+  req: Request,
+  authorization: McpConnectionContext["authContext"]["authorization"],
+): Promise<boolean> {
   if (req.method !== "POST") return false;
+  const needsVaults = authorization.vaults_available === undefined;
+  const needsSearch = authorization.search_available === undefined;
+  if (!needsVaults && !needsSearch) return false;
   const payload = (await req
     .clone()
     .json()
@@ -86,7 +92,8 @@ async function requestRequiresMcpEntitlements(req: Request): Promise<boolean> {
   return (
     payload?.method === "tools/call" &&
     typeof payload.params?.name === "string" &&
-    ENTITLEMENT_GATED_TOOLS.has(payload.params.name)
+    ((needsSearch && payload.params.name === "web_search") ||
+      (needsVaults && VAULT_TOOLS.has(payload.params.name)))
   );
 }
 
@@ -306,8 +313,13 @@ async function handleMcpRequestWithIdentity({
   ]);
   if (connection.status !== "ok")
     return refuseConnection(req, "scope", credentialType, connection);
-  // Resolve entitlements only for tool discovery and gated tool calls.
-  const entitlements = (await requestRequiresMcpEntitlements(req))
+  // Older APIs and unavailable local feature flags can leave either hint out.
+  const { authorization } = connection.context.authContext;
+  const needsEntitlements = await requestRequiresMcpEntitlements(
+    req,
+    authorization,
+  );
+  const entitlements = needsEntitlements
     ? await resolveMcpEntitlements({
         token,
         signal: req.signal,
@@ -319,8 +331,10 @@ async function handleMcpRequestWithIdentity({
         ].join("\0"),
       })
     : { vaults: false, search: false };
-  const { vaults } = entitlements;
-  const search = mcpToolsetEnabledByConfig("search") && entitlements.search;
+  const vaults = authorization.vaults_available ?? entitlements.vaults;
+  const search =
+    mcpToolsetEnabledByConfig("search") &&
+    (authorization.search_available ?? entitlements.search);
   const connectionContext = connection.context;
   const connectionAnalytics =
     observeConnection && isMcpAnalyticsEnabled()
