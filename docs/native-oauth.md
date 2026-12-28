@@ -57,6 +57,40 @@ call fails as a tool error (`isError`) whose text asks the user to reconnect,
 with the challenge in `_meta["mcp/www_authenticate"]`
 (`src/lib/mcp/scope-challenge-results.ts`).
 
+### Optional DPoP (RFC 9449)
+
+Set `DPOP_NONCE_SECRET` to 32 random bytes in standard base64 (for example,
+`openssl rand -base64 32`). Share it across replicas of this MCP resource,
+not with the issuer or another deployment. Native OAuth then advertises
+`ES256` in protected resource metadata and adds DPoP challenges, including
+scope step-up. Bearer tokens and API keys still work. A token with `cnf.jkt`
+is never accepted as Bearer, even when DPoP is off.
+
+Send `Authorization: DPoP <access token>` and a fresh `DPoP` proof for the
+public `/mcp` URI on each request. On `401 use_dpop_nonce`, retry with a
+new proof containing the `DPoP-Nonce` response value. Nonces are valid for
+five minutes and renewed on success. Before using any cached exchange, the
+server verifies the signature, key binding, method, URI, access token hash,
+nonce and `iat` (60 seconds behind to 30 seconds ahead). All replicas must
+share Redis 7 or newer: it records each key's proof `jti` for 180 seconds.
+If the write fails after a reconnect, the request returns 503. The proof is
+not forwarded; the issuer must exchange a bound MCP token for an unbound
+API Bearer token.
+
+### DPoP rollout and rollback
+
+1. Deploy the verifier to every MCP replica with `DPOP_NONCE_SECRET` unset.
+   Verify that a bound token presented as Bearer is rejected.
+2. Deploy issuer and API support with bound-token issuance off.
+3. Configure the nonce secret on every MCP replica and check discovery,
+   nonce challenges and replay protection before enabling issuance.
+4. Enable bound-token issuance.
+
+To roll back, stop issuing bound tokens (including on refresh) and wait for
+outstanding bound access tokens to expire (ten minutes plus clock tolerance)
+before reverting MCP. Older replicas ignore `cnf` and would accept the
+remaining tokens as Bearer. Never downgrade bound refresh tokens to Bearer.
+
 ### Caching and freshness
 
 - **Exchanged tokens** are cached in Redis so every instance can reuse them.

@@ -111,6 +111,7 @@ export async function nativeIssuer({
     const scope = (requested.length ? requested : granted).join(" ");
     const derived = await sign({
       ...parent,
+      cnf: undefined,
       aud: [config.apiAudience],
       iat: now,
       exp: now + lifetime,

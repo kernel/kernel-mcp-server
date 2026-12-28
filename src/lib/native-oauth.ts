@@ -15,7 +15,17 @@ import {
 import { z } from "zod";
 import { kernelDeployment, mcpServerOrigin } from "@/lib/oauth-discovery";
 import type { ScopeChallenge } from "@/lib/scope-challenge";
-import { getNativeExchange, setNativeExchange } from "@/lib/redis";
+import {
+  dpopConfig,
+  issueDpopNonce,
+  verifyDpopProof,
+  type DpopConfig,
+} from "@/lib/dpop";
+import {
+  claimDpopProof,
+  getNativeExchange,
+  setNativeExchange,
+} from "@/lib/redis";
 
 // The Kernel issuer's access-token profile: at most 4 KiB, MCP-audience
 // tokens live ten minutes, exchanged API-audience tokens five.
@@ -46,6 +56,7 @@ const accessClaimsSchema = z.object({
   project_id: z.string().optional(),
   scope: z.string().min(1),
   authorization_version: z.literal(1),
+  cnf: z.object({ jkt: z.string().regex(/^[\w-]{43}$/) }).optional(),
   act: z.object({ sub: z.string() }).optional(),
   parent_jti: z.string().optional(),
 });
@@ -79,7 +90,9 @@ export type NativeCredential = {
 };
 
 export type NativeOAuthResult =
-  | { status: "ok"; credential: NativeCredential }
+  | { status: "ok"; credential: NativeCredential; nonce?: string }
+  | { status: "proof_error"; error: "invalid_dpop_proof"; description?: string }
+  | { status: "proof_error"; error: "use_dpop_nonce"; nonce: string }
   | { status: "rejected"; statusCode: 401; description: string }
   | {
       status: "rejected";
@@ -89,7 +102,10 @@ export type NativeOAuthResult =
     }
   | { status: "unavailable" };
 
-type NativeOAuthFailure = Exclude<NativeOAuthResult, { status: "ok" }>;
+type NativeOAuthFailure = Exclude<
+  NativeOAuthResult,
+  { status: "ok" | "proof_error" }
+>;
 
 class NativeOAuthError extends Error {
   constructor(
@@ -142,12 +158,24 @@ export function isNativeOAuthCredential(token: string): boolean {
   }
 }
 
+// A token for another audience would otherwise be tried at the API as a
+// bearer credential. Unverified claims can only reject it, never grant access.
+export function hasDpopBinding(token: string): boolean {
+  try {
+    const { cnf } = decodeJwt(token);
+    return !!cnf && typeof cnf === "object" && "jkt" in cnf;
+  } catch {
+    return false;
+  }
+}
+
 export type NativeOAuthConfig = {
   issuer: string;
   audience: string;
   apiAudience: string;
   clientId: string;
   clientSecret: string;
+  dpop?: DpopConfig;
 };
 
 function issuerOrigin(value: string): string {
@@ -200,6 +228,7 @@ function resolveNativeOAuthConfig(): NativeOAuthConfig | null {
   return {
     issuer,
     audience: `${origin}/mcp`,
+    dpop: dpopConfig(`${origin}/mcp`),
     apiAudience,
     clientId,
     clientSecret,
@@ -213,6 +242,12 @@ let resolvedConfig: { value: NativeOAuthConfig | null } | undefined;
 export function nativeOAuthConfig(): NativeOAuthConfig | null {
   resolvedConfig ??= { value: resolveNativeOAuthConfig() };
   return resolvedConfig.value;
+}
+
+export function dpopResource() {
+  if (!process.env.DPOP_NONCE_SECRET) return;
+  const config = nativeOAuthConfig();
+  if (config?.dpop) return { resource: config.audience, issuer: config.issuer };
 }
 
 // One line for startup and build logs. Throws when the configuration is invalid.
@@ -310,6 +345,7 @@ async function verifyExchangedToken(
   }
   const parentScopes = parent.scope.split(" ");
   const lineage = {
+    bearer: !derived.cnf,
     sub: derived.sub === parent.sub,
     grant_id: derived.grant_id === parent.grant_id,
     org_id: derived.org_id === parent.org_id,
@@ -455,6 +491,7 @@ const redisExchangeStore: NativeExchangeStore = {
     setNativeExchange(cacheIdentity, value, ttlMs),
 };
 let exchangeStore = redisExchangeStore;
+let claimProof = claimDpopProof;
 
 function cacheKey(token: string): Buffer {
   return Buffer.from(
@@ -585,12 +622,11 @@ async function exchangedCredential(
   return pending;
 }
 
-// Authenticates a native bearer on every request: the incoming token is
-// verified locally before any cached exchange is used, and its exchanged
-// API-audience token is what the request carries onward. Without native
-// configuration every native token is rejected like any untrusted token.
+// Check the token and proof on every request, before consulting either
+// the shared cache or an in-flight exchange.
 export async function authenticateNativeOAuth(
   token: string,
+  dpopRequest?: Request,
 ): Promise<NativeOAuthResult> {
   try {
     const config = nativeOAuthConfig();
@@ -606,9 +642,39 @@ export async function authenticateNativeOAuth(
     // Exchanged tokens cannot be exchanged again.
     if (parent.act || parent.parent_jti)
       throw rejected("native access token is already exchanged");
+
+    if (parent.cnf || dpopRequest) {
+      if (!parent.cnf || !dpopRequest || !config.dpop)
+        throw rejected("native access token authentication scheme mismatch");
+      const { jkt } = parent.cnf;
+      const proof = await verifyDpopProof(dpopRequest, token, jkt, config.dpop);
+      if (proof === "use_dpop_nonce")
+        return {
+          status: "proof_error",
+          error: proof,
+          nonce: issueDpopNonce(config.dpop),
+        };
+      if (proof === "invalid_iat")
+        return {
+          status: "proof_error",
+          error: "invalid_dpop_proof",
+          description:
+            "Check your clock: DPoP iat must be between 60 seconds ago and 30 seconds ahead",
+        };
+      if (proof === "invalid_dpop_proof")
+        return { status: "proof_error", error: proof };
+      try {
+        if (!(await claimProof(config.audience, jkt, proof.jti)))
+          return { status: "proof_error", error: "invalid_dpop_proof" };
+      } catch (error) {
+        throw unavailable(`DPoP replay store unavailable: ${reason(error)}`);
+      }
+    }
     return {
       status: "ok",
       credential: await exchangedCredential(token, parent, config),
+      nonce:
+        dpopRequest && config.dpop ? issueDpopNonce(config.dpop) : undefined,
     };
   } catch (error) {
     if (!(error instanceof NativeOAuthError)) throw error;
@@ -618,7 +684,11 @@ export async function authenticateNativeOAuth(
   }
 }
 
-export function resetNativeOAuthForTests(store?: NativeExchangeStore) {
+export function resetNativeOAuthForTests(
+  store?: NativeExchangeStore,
+  claim = claimDpopProof,
+) {
+  claimProof = claim;
   resolvedConfig = undefined;
   keySets.clear();
   pendingExchanges.clear();

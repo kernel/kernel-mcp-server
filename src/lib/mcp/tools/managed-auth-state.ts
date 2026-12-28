@@ -1,6 +1,8 @@
+import { APIError } from "@onkernel/sdk";
 import { challengeHandlingError } from "@/lib/mcp/browser-config";
 import type { KernelClient } from "@/lib/mcp/kernel-client";
 import { authConnectionCreateStorageNote } from "@/lib/mcp/profile-storage";
+import { apiErrorCode } from "@/lib/mcp/responses";
 import type {
   LoginResponse,
   ManagedAuth,
@@ -57,8 +59,17 @@ export interface AuthLoginInput {
   proxy?: ProxyConfig;
 }
 
+export const MANAGED_AUTH_CREATE_NOT_ENABLED =
+  "managed_auth_create_not_enabled";
+
+export const SIGN_IN_WITH_VAULT =
+  "switch to fill from vault: manage_vault_credentials, then manage_vault_items fill, then save the browser to a profile. if those tools aren't available, give the user the browser's live view to sign in, then save the profile.";
+
 export class AuthLoginStartError extends Error {
-  constructor(public readonly safeMessage: string) {
+  constructor(
+    public readonly safeMessage: string,
+    public readonly code?: string,
+  ) {
     super(safeMessage);
     this.name = "AuthLoginStartError";
   }
@@ -87,9 +98,17 @@ export interface AuthWaitSelector {
   flowCheckpoint?: string;
 }
 
+export interface AuthLoginStartFailure {
+  message: string;
+  /** Set when trying again cannot succeed. */
+  code?: string;
+}
+
 export interface AuthWaitResult {
   state: "authenticated" | "failed" | "pending";
   connection?: SafeAuthConnection;
+  /** Why a new login never started, when the App reported that it could not. */
+  start_failure?: AuthLoginStartFailure;
 }
 
 const TERMINAL_ERROR_MESSAGES: Partial<
@@ -279,6 +298,7 @@ export async function waitForAuthConnection(
     timeoutMs?: number;
     pollIntervalMs?: number;
     signal?: AbortSignal;
+    startFailure?: () => Promise<AuthLoginStartFailure | null>;
   } = {},
 ): Promise<AuthWaitResult> {
   const timeoutMs = Math.max(0, options.timeoutMs ?? 25_000);
@@ -327,6 +347,16 @@ export async function waitForAuthConnection(
         }
         if (latest.flow_step === "AWAITING_HUMAN_INTERVENTION") {
           return { state: "pending", connection: latest };
+        }
+      }
+      if (options.startFailure && !(latest && hasLiveAuthFlow(latest))) {
+        const failure = await options.startFailure();
+        if (failure) {
+          return {
+            state: "failed",
+            ...(latest && { connection: latest }),
+            start_failure: failure,
+          };
         }
       }
     } catch (error) {
@@ -487,6 +517,15 @@ export async function beginAuthLogin(
     } catch (error) {
       const storageNote = authConnectionCreateStorageNote(error);
       if (storageNote) throw new AuthLoginStartError(storageNote);
+      if (
+        error instanceof APIError &&
+        apiErrorCode(error) === MANAGED_AUTH_CREATE_NOT_ENABLED
+      ) {
+        throw new AuthLoginStartError(
+          "this organization can't create hosted login agent connections. close the panel and sign in with a credential from your vault instead.",
+          MANAGED_AUTH_CREATE_NOT_ENABLED,
+        );
+      }
       const existingId = conflictExistingId(error);
       if (!existingId) throw error;
       connection = await client.auth.connections.retrieve(existingId);

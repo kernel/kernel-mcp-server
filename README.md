@@ -337,7 +337,7 @@ Inputs that mirror the API's nested `proxy`, `network`, `browser`, and proxy `co
 - `web_search` - Search the web, retrieve retained results, and inspect provider capabilities. Tool visibility uses a per-credential, per-connection Search entitlement snapshot cached for up to 30 minutes; the Search API remains authoritative for execution access. Search creation is billable and is not automatically retried.
 - `manage_extensions` - List and delete uploaded browser extensions.
 - `manage_apps` - List/search apps, invoke actions, get/list/delete deployments, and get invocation results.
-- `manage_auth_connections` - Create, list, get, update, delete, login, submit, inspect timelines, and wait for managed-auth connections in every client. Supports health-check and automatic re-auth settings, managed-auth browser configuration, and canonical interaction-bound field/choice submissions. Use domain-filtered `list` for discovery. App-capable clients additionally receive `open_auth_login`; the programmatic actions remain available there too.
+- `manage_auth_connections` - Create, list, get, update, delete, login, submit, inspect timelines, and wait for hosted login agent connections in every client. Supports health-check and automatic re-auth settings, managed-auth browser configuration, and canonical interaction-bound field/choice submissions. Use domain-filtered `list` for discovery. App-capable clients additionally receive `open_auth_login`; the programmatic actions remain available there too.
 - `manage_credentials` - Create, list, get, update, and delete stored credentials; fetch a current TOTP code for credentials with a configured totp_secret.
 - `manage_credential_providers` - Create, list, get, update, and delete external credential providers (e.g. 1Password); list available items and test the provider connection.
 - `manage_vault_provider_configs` - Create, list, get, rename, rotate secrets, and delete organization-owned Link and AgentCard configurations. Writes require organization scope.
@@ -369,7 +369,7 @@ For reconnect_required wallets share the new enrollment action; degraded wallets
 - `search_docs` - Search Kernel platform documentation and guides.
 - `get_more_tools` - Report a structured KERNEL capability, external-integration gap, or missing site-specific WebMCP action after checking available tools. For site actions, list `webmcp` tools first; use `site_tool_missing` with `capability_area: "webmcp"`, an optional public registrable `site_domain`, and a generic action name. Site requests are routed separately as `webmcp_catalog_demand`; reporting does not install a tool, so continue with Playwright when possible. Existing-tool failures, transient capacity errors, and client permission restrictions are rejected from capability-demand analytics. Accepted requests emit `mcp_capability_requested`; clients using the previous context-only schema receive a non-recording refresh response instead of a tool error.
 - `submit_feedback` - Send product, site-compatibility, config-registry, MCP, or documentation feedback directly to the KERNEL team without interrupting the current task. Reports include a normalized task outcome; MCP reports identify one KERNEL-owned tool. Config-registry reports connect exactly one observed outcome to the browser session, recommendation metadata and evidence, and unchanged browser and proxy settings.
-- `open_auth_login` - Open a secure interactive Managed Auth MCP App after user consent. Registered only for clients that declare MCP Apps support; credentials and MFA never enter MCP/model traffic.
+- `open_auth_login` - Open a secure interactive login MCP App for a hosted login agent connection after user consent. Registered only for clients that declare MCP Apps support; credentials and MFA never enter MCP/model traffic.
 
 ### WebMCP actions
 
@@ -444,7 +444,9 @@ Assistant: I'll create a browser session and use its Browser REPL to inspect the
 Returns: the REPL ID, ordered text output, and screenshot. Later browser_repl calls reuse the same top-level bindings while the repl_id remains unchanged.
 ```
 
-### Use managed authentication for a protected site
+### Sign in to a protected site
+
+For new setups, sign in with a vault credential (`manage_vault_credentials`, then `manage_vault_items` fill) and save the browser to a profile. The steps below use hosted login agent connections, the older flow. Create one only if the user explicitly asks for one or the organization already uses them. On `managed_auth_create_not_enabled`, switch to fill from vault and don't retry.
 
 1. Call `manage_auth_connections` with `action: "list"` and the exact `domain_filter`.
 2. Fetch all pages. Reuse an authenticated connection; ask only when multiple relevant accounts match.

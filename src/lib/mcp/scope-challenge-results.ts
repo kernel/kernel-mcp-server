@@ -1,12 +1,8 @@
 import type { McpServer, ServerContext } from "@modelcontextprotocol/server";
 import { errorResponse, ToolCallError } from "@/lib/mcp/responses";
+import { oauthResourceMetadataUrl } from "@/lib/oauth-discovery";
 import {
-  mcpServerOrigin,
-  OAUTH_RESOURCE_METADATA_PATH,
-  oauthResourceMetadataUrl,
-} from "@/lib/oauth-discovery";
-import {
-  mcpScopeChallenge,
+  mcpScopeChallenges,
   scopeChallengeOf,
   type ScopeChallenge,
 } from "@/lib/scope-challenge";
@@ -27,7 +23,7 @@ type ToolCallback = (...params: unknown[]) => unknown;
 // HTTP 403 challenge: a client retrying the call could repeat work it already
 // did. It fails as a tool error instead, carrying the challenge in
 // _meta["mcp/www_authenticate"] for clients that step up from tool results.
-export function returnScopeChallenges(server: McpServer) {
+export function returnScopeChallenges(server: McpServer, dpop = false) {
   const registerTool = server.registerTool.bind(server) as (
     name: string,
     config: unknown,
@@ -47,19 +43,17 @@ export function returnScopeChallenges(server: McpServer) {
             ? error.scopeChallenge
             : scopeChallengeOf(error);
         if (!challenge) throw error;
-        // Name the metadata of the host the client connected to, as the
-        // transport's own challenges do.
         const req = (params.at(-1) as ServerContext | undefined)?.http?.req;
-        const resourceMetadataUrl = req
-          ? oauthResourceMetadataUrl(req)
-          : `${mcpServerOrigin()}${OAUTH_RESOURCE_METADATA_PATH}`;
+        const resourceMetadataUrl = oauthResourceMetadataUrl(req, dpop);
         const message = error instanceof Error ? error.message : String(error);
         return {
           ...errorResponse(`${message} ${reconnectNote(challenge)}`),
           _meta: {
-            [WWW_AUTHENTICATE_META]: [
-              mcpScopeChallenge(challenge, resourceMetadataUrl),
-            ],
+            [WWW_AUTHENTICATE_META]: mcpScopeChallenges(
+              challenge,
+              resourceMetadataUrl,
+              dpop,
+            ),
           },
         };
       }

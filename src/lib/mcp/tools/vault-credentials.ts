@@ -144,7 +144,7 @@ const managedAuthCreateSpec = z
       .string()
       .min(1)
       .describe(
-        "managed auth connection id from manage_auth_connections action list or get. it must be in the vault's project and have a saved KERNEL credential; a connection that needs reauthentication qualifies, while one without a saved credential or with an external credential provider does not.",
+        "hosted login agent connection id from manage_auth_connections action list or get. it must be in the vault's project and have a saved KERNEL credential; a connection that needs reauthentication qualifies, while one without a saved credential or with an external credential provider does not.",
       ),
     description: text()
       .optional()

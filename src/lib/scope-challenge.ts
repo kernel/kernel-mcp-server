@@ -1,3 +1,5 @@
+import { DPOP_ALG } from "@/lib/dpop";
+
 // What a Kernel API insufficient_scope challenge asks for: the scopes to sign
 // in again with (the actions the token holds and the missing ones), why, and
 // the missing actions the error body names.
@@ -53,37 +55,43 @@ function quoted(value: string): string {
   return `"${value.replace(/["\\]/g, "")}"`;
 }
 
-// An RFC 6750 Bearer challenge for this server's 401 and 403 responses,
-// pointing the client at this server's protected resource metadata.
-export function bearerChallenge({
+export function authChallenge({
+  scheme,
   error,
   scope,
   description,
   resourceMetadataUrl,
 }: {
-  error: string;
+  scheme: "Bearer" | "DPoP";
+  error?: string;
   scope?: string;
   description?: string;
   resourceMetadataUrl: string;
 }): string {
-  const params = ['realm="OAuth"', `error=${quoted(error)}`];
+  const params = ['realm="OAuth"'];
+  if (scheme === "DPoP") params.push(`algs="${DPOP_ALG}"`);
+  if (error) params.push(`error=${quoted(error)}`);
   if (scope) params.push(`scope=${quoted(scope)}`);
   params.push(`resource_metadata=${quoted(resourceMetadataUrl)}`);
   if (description) params.push(`error_description=${quoted(description)}`);
-  return `Bearer ${params.join(", ")}`;
+  return `${scheme} ${params.join(", ")}`;
 }
 
 // The challenge this server sends for an API insufficient_scope challenge:
 // the same scopes, with this server's resource metadata rather than the
 // API's, since the client signs in again for the MCP resource.
-export function mcpScopeChallenge(
+export function mcpScopeChallenges(
   challenge: Pick<ScopeChallenge, "scope" | "description">,
   resourceMetadataUrl: string,
-): string {
-  return bearerChallenge({
+  dpop: boolean,
+): string[] {
+  const params = {
     error: "insufficient_scope",
     scope: challenge.scope,
     description: challenge.description,
     resourceMetadataUrl,
-  });
+  };
+  const challenges = [authChallenge({ scheme: "Bearer", ...params })];
+  if (dpop) challenges.push(authChallenge({ scheme: "DPoP", ...params }));
+  return challenges;
 }

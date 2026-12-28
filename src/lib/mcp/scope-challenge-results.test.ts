@@ -27,9 +27,12 @@ function forbidden(headers: Record<string, string>) {
 }
 
 describe("tool calls the API refuses", () => {
-  async function callTool(error: unknown, { direct = false } = {}) {
+  async function callTool(
+    error: unknown,
+    { direct = false, dpop = false } = {},
+  ) {
     const server = new McpServer({ name: "test", version: "0.0.0" });
-    returnScopeChallenges(server);
+    returnScopeChallenges(server, dpop);
     server.registerTool(
       "manage_profiles",
       { inputSchema: z.object({}) },
@@ -65,6 +68,22 @@ describe("tool calls the API refuses", () => {
         text: "error in manage_profiles (create): 403 This operation requires profiles:create on projects/p/* [code: insufficient_scope] Signing in again can grant profiles:create: ask the user to reconnect the KERNEL MCP server and allow it.",
       },
     ]);
+  });
+
+  test("repeat the step-up parameters for DPoP clients", async () => {
+    const result = await callTool(
+      forbidden({ "WWW-Authenticate": API_CHALLENGE }),
+      { dpop: true },
+    );
+    expect(result._meta).toEqual({
+      "mcp/www_authenticate": [
+        MCP_CHALLENGE,
+        MCP_CHALLENGE.replace(
+          'Bearer realm="OAuth"',
+          'DPoP realm="OAuth", algs="ES256"',
+        ),
+      ],
+    });
   });
 
   test("stay plain tool errors otherwise", async () => {

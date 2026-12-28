@@ -26,6 +26,7 @@ const invalidToken = {
 } as const;
 
 const ENV_KEYS = [
+  "DPOP_NONCE_SECRET",
   "MANAGED_AUTH_APP_ORIGIN",
   "API_BASE_URL",
   "NATIVE_OAUTH_ISSUER",
@@ -421,6 +422,7 @@ describe("native token exchange", () => {
   });
 
   test("an exchanged token outside the lineage fails closed and names the check", async () => {
+    setSystemTime(Date.now());
     const errors = spyOn(console, "error").mockImplementation(() => {});
     try {
       const now = Math.floor(Date.now() / 1000);
@@ -432,6 +434,7 @@ describe("native token exchange", () => {
         [{ aud: [issuer.config.audience] }, {}, "aud"],
         [{ iat: now, exp: now + 301 }, {}, "lifetime"],
         [{ sub: "user_other" }, {}, "sub"],
+        [{ cnf: { jkt: "A".repeat(43) } }, {}, "bearer"],
         [{ grant_id: "grant_other" }, {}, "grant_id"],
         [{ org_id: "org_other" }, {}, "org_id"],
         [{ project_id: undefined }, {}, "project_id"],
@@ -533,6 +536,14 @@ describe("native configuration", () => {
     expect(await authenticate(await issuer.parent())).toEqual(invalidToken);
     expect(fetchSpy).not.toHaveBeenCalled();
   });
+
+  test.each(["not-base64", "c2hvcnQ=", "A".repeat(44)])(
+    "refuses an invalid DPoP nonce secret: %s",
+    (secret) => {
+      useEnv({ ...dev, DPOP_NONCE_SECRET: secret });
+      expect(() => nativeOAuthConfig()).toThrow("DPOP_NONCE_SECRET");
+    },
+  );
 
   test("accepts a loopback issuer for local development", () => {
     useEnv({
