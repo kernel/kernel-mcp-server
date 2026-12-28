@@ -117,15 +117,19 @@ remaining tokens as Bearer. Never downgrade bound refresh tokens to Bearer.
   `scopes_supported`, so clients request no scopes and that page decides.
   When the exchanged token names actions, toolsets none of them can use are
   left out of the tool list and `get_connection_context` reports them under
-  `granted`. A token that names no action lists every toolset. Either way the
+  `granted`. A token that names no action skips this scope filter. Either way the
   API authorizes each call.
   - API key and workload identity tools are never listed for a token that
     names actions: a sign-in cannot hold those permissions.
-  - The vault and search tools also depend on the organization's entitlements,
-    which the server reads with the connection's own token. Without
-    `organizations:read` (on the consent page, "view plan entitlements and
-    limits") that read is refused and both toolsets are left out, whatever
-    else was granted.
+  - Vault tools and `web_search` use `authorization.vaults_available` and
+    `authorization.search_available` from `GET /auth/context`. Each field
+    reflects the credential's permissions and the organization's feature flag.
+    Neither check requires `organizations:read`. An explicit `false` hides
+    that toolset, even if the cached organization entitlement is enabled.
+  - If a field is absent (older API or unknown flag), MCP checks the matching
+    feature in `GET /org/entitlements` with the connection's own token.
+    Only this fallback requires `organizations:read`. If the lookup fails,
+    only toolsets that needed the fallback are hidden.
 
 ## Configuration
 

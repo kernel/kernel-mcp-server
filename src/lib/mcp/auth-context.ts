@@ -42,6 +42,7 @@ const authContextSchema = z.object({
     effective_scope: z.object({ project_id: z.string().nullable() }),
     effective_policy: effectivePolicySchema.optional(),
     vaults_available: z.boolean().optional(),
+    search_available: z.boolean().optional(),
   }),
   workload_identity: z
     .object({

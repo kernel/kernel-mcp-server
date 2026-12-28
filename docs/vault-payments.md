@@ -344,12 +344,15 @@ expired.
 
 ## Tools and scope
 
-The six vault tools are exposed only when the current credential's
-`GET /org/entitlements` response reports `features.vaults.enabled: true`.
-Access is rechecked on every authenticated MCP request, including tool calls,
-without caching grants across requests or connections. A missing field, malformed
-response, or failed lookup hides the vault tools but leaves other toolsets usable.
-The lookup has a five-second timeout, forwards cancellation, and is not retried.
+The seven vault tools use `authorization.vaults_available` from
+`GET /auth/context`. A project credential with vault permissions can discover
+these tools without `organizations:read` when vaults are enabled. An explicit
+`false` hides them. The API still checks permissions on every operation.
+
+If the field is omitted (older API or unknown flag), MCP falls back to
+`features.vaults.enabled` from `GET /org/entitlements`. This lookup requires
+`organizations:read` and is cached for up to 30 minutes per credential and
+connection. A missing or unavailable entitlement hides the vault tools.
 The `vaults` toolset configuration can further restrict access, never grant it.
 
 | Tool                            | Actions                                     |
@@ -358,6 +361,7 @@ The `vaults` toolset configuration can further restrict access, never grant it.
 | `manage_vaults`                 | `create`, `list`, `get`, `delete`           |
 | `manage_vault_wallets`          | `create`, `payment_methods`                 |
 | `manage_vault_cards`            | `create`, `update`, `authorize`             |
+| `manage_vault_payment_requests` | `create`, `update`                          |
 | `manage_vault_credentials`      | `create`, `update`, `connect_account`       |
 | `manage_vault_items`            | `list`, `get`, `invoke`, `events`, `delete` |
 
