@@ -4,6 +4,8 @@ import { APIConnectionTimeoutError } from "@onkernel/sdk";
 import { expect, test } from "bun:test";
 
 import { connectTestMcp, toolResultJSON } from "@/lib/mcp/mcp-test-fixtures";
+import { registerBrowserCurlTool } from "@/lib/mcp/tools/browser-curl";
+import { registerComputerActionTool } from "@/lib/mcp/tools/computer-action";
 import { registerPlaywrightTool } from "@/lib/mcp/tools/playwright";
 import { registerShellTool } from "@/lib/mcp/tools/shell";
 
@@ -166,6 +168,79 @@ test("exec_command accepts the longest deadline one request can wait out, and no
     await close();
   }
 });
+
+test("computer_action waits out slow typing and never replays a batch", async () => {
+  const calls: Call[] = [];
+  const { client, close } = await connectTestMcp(registerComputerActionTool, {
+    browsers: {
+      computer: {
+        batch: async (_id: string, body: unknown, options: unknown) => {
+          calls.push({ body, options });
+        },
+        writeClipboard: async () => {},
+      },
+    },
+  });
+
+  try {
+    await client.callTool({
+      name: "computer_action",
+      arguments: {
+        session_id: "ses_1",
+        actions: [
+          { type: "click_mouse", click_mouse: { x: 1, y: 2 } },
+          { type: "write_clipboard", write_clipboard: { text: "a" } },
+          { type: "type_text", type_text: { text: "b" } },
+        ],
+      },
+    });
+  } finally {
+    await close();
+  }
+
+  expect(calls.map((call) => call.options)).toEqual([
+    { maxRetries: 0, timeout: 150_000 + TRANSPORT_HEADROOM_MS },
+    { maxRetries: 0, timeout: 150_000 + TRANSPORT_HEADROOM_MS },
+  ]);
+});
+
+test.each([
+  { timeout_ms: undefined, budgetMs: 60_000 },
+  { timeout_ms: 45_500, budgetMs: 45_500 },
+])(
+  "browser_curl waits out timeout_ms $timeout_ms and never resends",
+  async ({ timeout_ms, budgetMs }) => {
+    const calls: Call[] = [];
+    const { client, close } = await connectTestMcp(registerBrowserCurlTool, {
+      browsers: {
+        curl: async (_id: string, body: unknown, options: unknown) => {
+          calls.push({ body, options });
+          return { status: 200 };
+        },
+      },
+    });
+
+    try {
+      await client.callTool({
+        name: "browser_curl",
+        arguments: {
+          session_id: "ses_1",
+          url: "https://example.com/orders",
+          method: "POST",
+          timeout_ms,
+        },
+      });
+    } finally {
+      await close();
+    }
+
+    expect(calls).toHaveLength(1);
+    expect(calls[0].options).toEqual({
+      maxRetries: 0,
+      timeout: budgetMs + TRANSPORT_HEADROOM_MS,
+    });
+  },
+);
 
 test("the shell tool advertises the deadline bounds it enforces", async () => {
   const { client, close } = await connectTestMcp(
