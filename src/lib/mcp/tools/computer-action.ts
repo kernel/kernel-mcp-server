@@ -5,6 +5,7 @@ import {
   type McpDependencies,
 } from "@/lib/mcp/dependencies";
 import type { KernelClient } from "@/lib/mcp/kernel-client";
+import { longOperationOptions } from "@/lib/mcp/request-options";
 import {
   errorResponse,
   jsonResponse,
@@ -20,6 +21,10 @@ type ComputerClient = KernelClient["browsers"]["computer"];
 type ComputerBatchAction = Parameters<
   ComputerClient["batch"]
 >[1]["actions"][number];
+
+// A batch has no deadline of its own, and human-like typing (the VM default) can take
+// minutes. Wait as long as exec_command's longest command.
+const BATCH_TIMEOUT_SEC = 150;
 
 const computerActionSchema = z.object({
   type: z
@@ -210,7 +215,11 @@ async function flushBatchActions(
   if (batchActions.length === 0) return 0;
 
   const actions = [...batchActions];
-  await computer.batch(sessionId, { actions });
+  await computer.batch(
+    sessionId,
+    { actions },
+    longOperationOptions(BATCH_TIMEOUT_SEC),
+  );
   batchActions.length = 0;
   return actions.length;
 }

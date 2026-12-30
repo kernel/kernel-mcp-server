@@ -1,6 +1,11 @@
 import type { McpServer } from "@modelcontextprotocol/server";
 import { z } from "zod";
-import { createKernelClient, type KernelClient } from "@/lib/mcp/kernel-client";
+import {
+  defaultMcpDependencies,
+  type McpDependencies,
+} from "@/lib/mcp/dependencies";
+import type { KernelClient } from "@/lib/mcp/kernel-client";
+import { longOperationOptions } from "@/lib/mcp/request-options";
 import {
   errorResponse,
   jsonResponse,
@@ -10,6 +15,8 @@ import {
   projectForOperation,
   projectSelectionInputSchema,
 } from "@/lib/mcp/project-selection";
+
+const DEFAULT_TIMEOUT_MS = 60_000;
 
 type BrowserCurlParams = Parameters<KernelClient["browsers"]["curl"]>[1];
 
@@ -27,7 +34,10 @@ function curlUrlError(url: string) {
   return undefined;
 }
 
-export function registerBrowserCurlTool(server: McpServer) {
+export function registerBrowserCurlTool(
+  server: McpServer,
+  dependencies: McpDependencies = defaultMcpDependencies,
+) {
   server.registerTool(
     "browser_curl",
     {
@@ -70,7 +80,7 @@ export function registerBrowserCurlTool(server: McpServer) {
     },
     async (params, ctx) => {
       if (!ctx.http?.authInfo) throw new Error("authentication required");
-      const client = createKernelClient(
+      const client = dependencies.createKernelClient(
         ctx.http.authInfo.token,
         projectForOperation(ctx.http.authInfo, params),
       );
@@ -87,7 +97,13 @@ export function registerBrowserCurlTool(server: McpServer) {
         const urlError = curlUrlError(curlParams.url);
         if (urlError) return errorResponse(urlError);
 
-        const response = await client.browsers.curl(session_id, curlParams);
+        const response = await client.browsers.curl(
+          session_id,
+          curlParams,
+          longOperationOptions(
+            (curlParams.timeout_ms ?? DEFAULT_TIMEOUT_MS) / 1_000,
+          ),
+        );
         return jsonResponse(response);
       } catch (error) {
         throwToolError("browser_curl", "request", error);

@@ -48,7 +48,9 @@ describe("computer_action SDK coverage", () => {
         arguments: { session_id: "browser-session", actions },
       });
       expect(result.isError).toBeUndefined();
-      expect(calls).toEqual([["browser-session", { actions }]]);
+      expect(calls).toEqual([
+        ["browser-session", { actions }, expect.anything()],
+      ]);
     } finally {
       await close();
     }
